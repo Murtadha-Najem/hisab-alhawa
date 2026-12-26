@@ -41,7 +41,7 @@ class Scale {
     const a = diff === 0 ? 0 : Math.sign(diff) * (3.5 + 6 * Math.min(1, Math.abs(diff) / (whole * .5 || 1)));
     this.svg.style.setProperty("--a", a + "deg");
     this.svg.style.setProperty("--dy", (122 * Math.sin(a * Math.PI / 180)).toFixed(1) + "px");
-    this.svg.classList.toggle("level", diff === 0);
+    this.svg.classList.toggle("even", diff === 0);
   }
   hang(p) { this.tilt(1, 1); this.load(p, ""); }
 }

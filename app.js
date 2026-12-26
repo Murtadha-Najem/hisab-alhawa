@@ -11,17 +11,28 @@ const count = (n, one, two, few, many) => (n === 1 ? one : n === 2 ? two : n <= 
 
 /* ---------------- الحفظ ---------------- */
 
-const fresh = () => ({ tech: {}, days: [], placed: false, clock: false, best: {}, place: null, hist: [] });
+const fresh = () => ({ tech: {}, days: [], placed: false, hide: false, best: {}, sprint: {}, places: [], hist: [] });
 let S = fresh();
 try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
+if (S.place) { S.places.unshift(S.place); delete S.place; }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
 const st = id => S.tech[id] || (S.tech[id] = { learned: false, box: 0, due: "", days: [], log: [], d: 1 });
 const learned = () => TECHS.filter(t => st(t.id).learned);
-const nextLesson = () => TECHS.find(t => !st(t.id).learned);
-const levelOpen = n => n === 1 || TECHS.filter(t => t.level < n).every(t => st(t.id).learned);
-const levelDone = n => TECHS.filter(t => t.level === n).every(t => st(t.id).learned);
+// اللب أول. المستوى يفتح لما يخلص لب اللي قبله، والإضافي اختياري.
+const nextLesson = () => TECHS.find(t => t.core && !st(t.id).learned) || TECHS.find(t => !st(t.id).learned);
+const levelOpen = n => TECHS.filter(t => t.core && t.level < n).every(t => st(t.id).learned);
+const levelDone = n => TECHS.filter(t => t.core && t.level === n).every(t => st(t.id).learned);
 const GAPS = [1, 2, 4, 8, 16, 30];
 const limit = t => t.slow * 1.25;   // الوقت المناسب للطريقة: وقتها المستهدف وربع زيادة للقراءة والكتابة
+
+/* الوقت أساس الموقع: base وقتك قبل ما تتعلم الطريقة، وpace معدلك هسه، وlimit الوقت المناسب. */
+const median = x => { const y = x.slice().sort((p, q) => p - q), m = y.length >> 1; return y.length % 2 ? y[m] : (y[m - 1] + y[m]) / 2; };
+const mean = x => x.reduce((s, v) => s + v, 0) / x.length;
+const right = id => st(id).log.filter(x => x[1]).map(x => x[2]);
+const pace = id => { const r = right(id); return r.length >= 3 ? median(r.slice(-5)) : null; };
+const base = id => { const t = st(id); if (t.base) return t.base; const r = right(id); return r.length >= 8 ? mean(r.slice(0, 3)) : null; };
+const goal = t => { const p = pace(t.id); return Math.min(limit(t), p && p < limit(t) ? p : limit(t)); };
+function gain() { const T = TECHS.filter(t => base(t.id) && pace(t.id)); if (!T.length) return null; const b = T.reduce((s, t) => s + base(t.id), 0), p = T.reduce((s, t) => s + pace(t.id), 0); return { n: T.length, pct: Math.round(100 * (b - p) / b) }; }
 
 // يسجل أول محاولة بس. الإتقان = صح وبالوقت المناسب بثلاث أيام مختلفة. الصح البطيء يرجعلك باچر.
 function record(id, ok, ms) {
@@ -64,7 +75,7 @@ document.addEventListener("keydown", e => {
 });
 
 function bench(top) {
-  main.innerHTML = `<div class="bench">${top || ""}<div class="ask"><p class="story" id="story"></p><p class="q" dir="ltr"><span id="q"></span></p></div>
+  main.innerHTML = `<div class="bench">${top || ""}<div class="ask"><p class="story" id="story"></p><p class="q" id="q" dir="ltr"></p><p class="clock" id="clock" dir="ltr"></p></div>
     <div class="hang" id="hang"></div><div class="talk" id="talk" aria-live="polite"></div><div class="pad" id="pad"></div></div>`;
   return new Scale($("#hang"));
 }
@@ -81,6 +92,13 @@ function waitNext(label, extra) {
   });
 }
 
+const isAr = s => /[\u0621-\u064a]/.test(s);
+const plain = s => s.replace(/نصف (\d+)/, "$1 ÷ 2");
+function drawQ(text, answer, approx) {
+  const q = $("#q"), t = plain(text), len = t.replace(/<[^>]+>/g, "").length;
+  q.dir = isAr(t) ? "rtl" : "ltr"; q.classList.toggle("long", len > 13);
+  q.innerHTML = t && answer ? `${t} ${approx ? "≈" : "="} <bdi dir="ltr">${answer}</bdi>` : t || answer;
+}
 /* opts: bare يعرض الجواب وحده (بخطوات الدرس)، retry يبقى لحد ما يصح، skip زر ما أعرف، quiet بلا حكم */
 function weigh(scale, p, opts) {
   opts = opts || {};
@@ -88,24 +106,30 @@ function weigh(scale, p, opts) {
   const now = () => performance.now() - t0 - off;
   const vis = () => { if (document.hidden) hid = performance.now(); else if (hid) { off += performance.now() - hid; hid = 0; } };
   document.addEventListener("visibilitychange", vis);
-  const show = () => { $("#q").parentNode.classList.toggle("long", !opts.bare && p.text.length > 14); $("#q").innerHTML = `${opts.bare ? "" : `${p.text.replace(/نصف (\d+)/, "$1 ÷ 2")} = `}<output class="${val ? "" : "blank"}">${val || "؟"}</output>`; scale.load(p, val); };
-  $("#story").innerHTML = opts.say || p.story || "";
+  const show = () => { drawQ(opts.bare ? "" : p.text, `${p.before && !opts.bare ? p.before : ""}<output class="${val ? "" : "blank"}">${val || "؟"}</output>${p.after && !opts.bare ? p.after : ""}`, p.tol && !opts.bare); scale.load(p, val); };
+  $("#story").innerHTML = [opts.say, p.story && !opts.bare ? p.story : ""].filter(Boolean).join("<br>");
   scale.hang(p); show();
   if (!opts.keep) $("#talk").innerHTML = "";
   $("#pad").className = "pad"; $("#pad").innerHTML = PAD + (opts.skip ? `<button type="button" class="link wide" data-k="skip">${opts.skip}</button>` : "");
-  if (S.clock || opts.clock) { $("#story").insertAdjacentHTML("beforeend", ` <span class="clock" id="clock" dir="ltr"></span>`); tick = setInterval(() => { const c = $("#clock"); if (!c || id !== run) return clearInterval(tick); c.textContent = sec(now()); }, 100); }
+  const c = $("#clock"), aim = opts.goal, visible = !S.hide || opts.goal; c.className = "clock"; c.textContent = "";
+  tick = setInterval(() => {
+    if (id !== run) return clearInterval(tick);
+    if (opts.until && performance.now() >= opts.until && keys) return finish({ timeout: true, ok: false, ms: now(), given: null });
+    if (visible) { c.textContent = aim ? `${sec(now())} / ${sec(aim)}` : sec(now()); c.classList.toggle("over", !!aim && now() > aim); }
+  }, 100);
+  let finish;
   return new Promise(res => {
-    const end = r => { keys = null; clearInterval(tick); document.removeEventListener("visibilitychange", vis); res(r); };
+    const end = finish = r => { keys = null; clearInterval(tick); document.removeEventListener("visibilitychange", vis); res(r); };
     keys = k => {
       if (id !== run) return;
       if (k === "skip") return end({ ok: false, skipped: true, ms: now(), given: null });
       if (k === "del") { val = val.slice(0, -1); scale.tilt(1, 1); return show(); }
       if (k !== "go") { if (val.length < 7) val = val === "0" ? k : val + k; scale.tilt(1, 1); return show(); }
       if (!val) return;
-      const g = Number(val), ok = g === p.ans, ms = now();
+      const g = Number(val), ok = p.tol && !opts.bare ? near(g, p.ans, p.tol) : g === p.ans, ms = now();
       if (first === null) first = { ok, ms, given: g };
       if (opts.quiet) return end({ ok, ms, given: g });
-      scale.tilt((p.ans - g) * (p.q || 1), total(p.r));
+      scale.tilt(ok ? 0 : (p.ans - g) * (p.q || 1), total(p.r));
       if (ok || !opts.retry) return end(first);
       $("#talk").innerHTML = `<p class="bad">${g > p.ans ? "جوابك أثقل" : "جوابك أخف"}. جرب مرة ثانية.</p>`; val = "";
       setTimeout(() => { if (id === run && !val) show(); }, 700);
@@ -117,95 +141,118 @@ function weigh(scale, p, opts) {
 const listed = a => (a.length ? `<ol class="sol">${a.map(s => `<li><span>${s.say}</span><b dir="ltr">${s.ans}</b></li>`).join("")}</ol>` : "");
 const solution = p => listed(tech(p.id).steps(p));
 
-// مسألة تدريب: محاولة وحدة، وبعد الغلط سبب الغلط والحل.
+// مسألة تدريب: محاولة وحدة. الصح ينقاس بالوقت المناسب وبمعدلك، والغلط يطلع سببه وحله.
 async function practise(scale, p, opts) {
-  const id = run, t = tech(p.id), r = await weigh(scale, p, opts);
+  opts = opts || {};
+  const id = run, t = tech(p.id), old = pace(p.id), r = await weigh(scale, p, opts);
   if (id !== run) return new Promise(() => {});
+  if (r.timeout) return r;
   record(p.id, r.ok, r.ms); keep(p, r);
   const slow = r.ok && r.ms >= limit(t);
-  if (r.ok) $("#talk").innerHTML = `<p class="good">توازن بـ ${sec(r.ms)} ثانية</p>${slow ? `<p>الوقت المناسب ${sec(limit(t))}. ${t.idea}</p>` : ""}`;
-  else {
+  if (r.ok) {
+    const off = p.tol ? Math.round(1000 * Math.abs(r.given - p.ans) / p.ans) / 10 : 0;
+    $("#talk").innerHTML = `<p class="good">${p.tol ? (off ? `قريب، الفرق ${off}%. الدقيق ${p.ans}` : "بالضبط") : "توازن"}، بـ ${sec(r.ms)} ثانية</p>${slow ? `<p>الوقت المناسب ${sec(limit(t))}. ${t.idea}</p>` : old && r.ms < old * .85 ? `<p class="up">أسرع من معدلك ${sec(old)}</p>` : ""}`;
+  } else {
     const why = r.skipped ? "" : t.wrong(p, r.given);
     setTimeout(() => { if (id !== run || !$("#talk .sol")) return; const o = $("#q output"); if (o) { o.className = "fixed"; o.textContent = p.ans; } scale.load(p, p.ans); scale.tilt(0, 1); }, r.skipped ? 0 : 1100);
-    $("#talk").innerHTML = `<p class="bad">${r.skipped ? "" : `كتبت ${r.given}، ${r.given > p.ans ? "أثقل" : "أخف"} من الصحيح. `}الجواب ${p.ans}.</p>${why ? `<p>${why}</p>` : ""}${solution(p)}`;
+    $("#talk").innerHTML = `<p class="bad">${r.skipped ? "" : `كتبت ${r.given}، ${r.given > p.ans ? "أثقل" : "أخف"} من الصحيح. `}الجواب ${p.ans}${p.after ? ltrText(p.after) : ""}.</p>${why ? `<p>${why}</p>` : ""}${solution(p)}`;
   }
-  if (r.ok && !slow) await Promise.race([waitNext("التالي"), new Promise(res => setTimeout(res, 900))]); else await waitNext("التالي");
+  if (r.ok && !slow) await Promise.race([waitNext("التالي"), new Promise(res => setTimeout(res, opts.fast ? 350 : 900))]); else await waitNext("التالي");
   if (id !== run) return new Promise(() => {});
   return r;
 }
+const ltrText = s => `<bdi dir="ltr">${s}</bdi>`;
 
 const bar = (i, n, label) => `<div class="bar"><a href="#home" class="link">اطلع</a><span>${label}</span><i style="--w:${Math.round(100 * i / n)}%"></i></div>`;
 const setBar = (i, n, label) => { const b = $(".bar"); if (b) b.outerHTML = bar(i, n, label); };
 
-/* ---------------- الدرس ---------------- */
+/* ---------------- الدرس: وقتك قبل، الطريقة، وقتك بعد ---------------- */
 
 async function lesson(t) {
-  const id = ++run, live = () => (id === run ? 0 : new Promise(() => {}));
-  const scale = bench(bar(0, 6, t.name)), at = (i, l) => setBar(i, 6, `${t.name}: ${l}`);
-  const cold = make(t, 1);
+  const id = ++run, live = () => (id === run ? 0 : new Promise(() => {})), T = st(t.id), n = 6;
+  const scale = bench(bar(0, n, t.name)), at = (i, l) => setBar(i, n, `${t.name}: ${l}`);
 
-  at(0, "جرب قبل الشرح");
-  const before = await weigh(scale, cold, { quiet: true, skip: "ما أعرف، علمني", say: "حلها بطريقتك الحالية." }); await live();
+  // 1. وقتك الحالي، قبل أي شرح
+  at(0, "وقتك هسه"); const cold = [];
+  for (let k = 0; k < 2; k++) {
+    const r = await weigh(scale, make(t, 1), { quiet: true, skip: "ما أعرف، علمني", say: k ? "وحدة ثانية بطريقتك." : "حلها بطريقتك الحالية، نقيس وقتك." }); await live();
+    cold.push(r); if (r.skipped) break;
+  }
+  const good = cold.filter(r => r.ok), before = good.length ? mean(good.map(r => r.ms)) : null;
+  if (before && !T.base) { T.base = Math.round(before); save(); }
 
+  // 2. المثال
   at(1, "المثال");
-  const demo = make(t, 1), steps = t.steps(demo);
-  $("#talk").innerHTML = ""; $("#story").textContent = ""; $("#q").innerHTML = demo.text.replace(/نصف (\d+)/, "$1 ÷ 2"); scale.hang(demo);
-  $("#talk").innerHTML = `<p class="idea">${t.idea}</p>`; await waitNext("شوف الخطوات"); await live();
-  const said = [], prob = demo.text.replace(/نصف (\d+)/, "$1 ÷ 2");
+  const demo = make(t, 1), steps = t.steps(demo), said = [];
+  drawQ(demo.text, "", 0); $("#clock").textContent = ""; $("#story").innerHTML = demo.story || ""; scale.hang(demo);
+  $("#talk").innerHTML = `<p class="mind">${before ? `وقتك هسه ${sec(before)} ثانية. ` : ""}الوقت المناسب ${sec(limit(t))}.</p><p class="idea">${t.idea}</p><p><b>ليش أسرع؟</b> ${t.fast}</p>`; await waitNext("شوف الخطوات"); await live();
   for (const s of steps) {
-    scale.load(s, s.ans); scale.tilt(0, 1);
-    $("#story").innerHTML = `<strong dir="ltr">${prob}</strong>${s.say}`; $("#q").innerHTML = String(s.ans);
+    scale.load(s, s.ans); scale.tilt(0, 1); $("#story").innerHTML = headline(demo) + s.say; drawQ("", String(s.ans));
     $("#talk").innerHTML = listed(steps.slice(0, said.length)) + `<p class="mind">براسك هسه: <b dir="ltr">${s.ans}</b></p>`; said.push(s.ans);
     await waitNext("التالي"); await live();
   }
-  $("#story").textContent = ""; $("#q").innerHTML = `${demo.text.replace(/نصف (\d+)/, "$1 ÷ 2")} = ${demo.ans}`; scale.load(demo, demo.ans); scale.tilt(0, 1);
+  $("#story").innerHTML = demo.story || ""; drawQ(demo.text, `${demo.before || ""}${demo.tol ? said[said.length - 1] : demo.ans}${demo.after || ""}`, demo.tol); scale.load(demo, demo.ans); scale.tilt(0, 1);
   $("#talk").innerHTML = `<p class="mind">كلام الراس: <b dir="ltr">${said.join(" , ")}</b></p><details><summary>ليش تشتغل؟</summary><p>${t.why}</p></details>`;
   await waitNext("دوري"); await live();
 
-  at(2, "كمل الخطوات");
-  for (const from of [steps.length - 1, 0]) {
-    const p = make(t, 1), ss = t.steps(p), begin = Math.min(from, ss.length - 1), done = [];
-    for (let i = 0; i < ss.length; i++) {
-      if (i < begin) { done.push(ss[i]); continue; }
-      $("#talk").innerHTML = listed(done);
-      await weigh(scale, ss[i], { bare: true, say: `<strong dir="ltr">${p.text.replace(/نصف (\d+)/, "$1 ÷ 2")}</strong>${ss[i].say}`, retry: true, keep: true }); await live();
-      done.push(ss[i]); $("#talk").innerHTML = `<p class="good">توازن</p>`; await new Promise(r => setTimeout(r, 650)); await live();
+  // 3. نسحب المساعدة، ونقيس كل خطوة وحدها
+  at(2, "كمل الخطوات"); const took = {};
+  for (const from of steps.length > 1 ? [1, 0] : [0]) {
+    const p = make(t, 1), ss = t.steps(p), begin = from ? ss.length - 1 : 0, done = ss.slice(0, begin);
+    for (let i = begin; i < ss.length; i++) {
+      $("#talk").innerHTML = listed(done.slice(-1));
+      const r = await weigh(scale, ss[i], { bare: true, say: headline(p) + ss[i].say, retry: true, keep: true }); await live();
+      (took[ss[i].say.replace(/<[^>]+>/g, "").replace(/\d+/g, "#")] ||= []).push({ ms: r.ms, say: ss[i].say });
+      done.push(ss[i]); $("#talk").innerHTML = `<p class="good">توازن، بـ ${sec(r.ms)}</p>`; await new Promise(x => setTimeout(x, 550)); await live();
     }
   }
+  const all = Object.values(took).map(a => a[a.length - 1]), worst = all.sort((x, y) => y.ms - x.ms)[0];
 
-  let good = 0, asked = 0;
-  while (good < 4 && asked < 10 || asked < 5) {
-    at(3, `${good} صح`);
-    const r = await practise(scale, make(t, st(t.id).d), { say: asked ? "" : "هسه كلها عليك، وبلا وقت." }); await live();
-    asked++; if (r.ok) good++;
+  // 4. وحدك
+  let ok = 0, asked = 0;
+  while ((ok < 4 && asked < 10) || asked < 5) {
+    at(3, `${ok} صح`);
+    const r = await practise(scale, make(t, T.d), { say: asked ? "" : all.length > 1 ? `أبطأ خطوة عندك چانت «${worst.say.replace(/<[^>]+>/g, "")}» بـ ${sec(worst.ms)}. ركز عليها.` : "هسه كلها عليك." }); await live();
+    asked++; if (r.ok) ok++;
   }
 
-  if (t.choose) {
-    at(4, "يا طريقة؟");
-    for (let i = 0; i < 3; i++) { await choose(scale, t.choose); await live(); }
-  }
+  // 5. يا طريقة أسرع
+  if (t.choose) for (let i = 0; i < 3; i++) { at(4, "يا طريقة أسرع؟"); await choose(scale, t.choose); await live(); }
 
-  at(5, "المقارنة");
-  let again; do again = make(t, 1); while (String(again.ans).length !== String(cold.ans).length);
-  const after = await weigh(scale, again, { say: "نفس نوع أول مسألة. شوف الفرق." }); await live();
-  record(t.id, after.ok, after.ms); keep(again, after);
-  const T = st(t.id); T.learned = true; if (!T.due) T.due = plus(1); save();
-  const nx = nextLesson();
-  main.innerHTML = `<div class="page"><h1>${t.name}</h1><p class="lead">${t.idea}</p>
-    <dl class="rows"><div><dt>قبل الدرس</dt><dd>${before.skipped ? "ما تعرفها" : `${before.ok ? "صح" : "غلط"}، ${sec(before.ms)} ثانية`}</dd></div>
-    <div><dt>بعد الدرس</dt><dd>${after.ok ? "صح" : `غلط، الجواب ${again.ans}`}، ${sec(after.ms)} ثانية</dd></div>
-    <div><dt>الإتقان</dt><dd>${marks(t.id)} ${Math.min(3, T.days.length)} من 3 أيام</dd></div></dl>
-    <p>ترجعلك باچر بالجلسة اليومية. تصير متقنة لما تحلها صح وبالوقت المناسب (${sec(limit(t))} ثانية) بثلاث أيام مختلفة.</p>
-    <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">الدرس الجاي: ${nx.name}</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="link" href="#home">الرئيسية</a></div></div>`;
+  // 6. السباق ويا وقتك القديم
+  let after = null, rounds = 0, more = true; const aim = Math.min(before || limit(t), limit(t));
+  while (more) {
+    const S6 = []; rounds++;
+    for (let k = 0; k < 4; k++) { at(5, `سباق ${k + 1} من 4`); S6.push(await practise(scale, make(t, 1), { goal: aim, fast: true, say: k ? "" : before ? `وقتك قبل ${sec(before)}. هسه اسبقه.` : "هسه بالوقت المناسب." })); await live(); }
+    const g = S6.filter(r => r.ok); after = g.length > 1 ? median(g.map(r => r.ms)) : null; more = false;
+    if ((!after || after > aim) && rounds < 3) {
+      $("#story").textContent = ""; drawQ(after ? `${sec(after)}` : "", "", 0); $("#clock").textContent = "";
+      $("#talk").innerHTML = `<p class="idea">${after ? `معدلك ${sec(after)}، والهدف ${sec(aim)}.` : "أكو أغلاط بهاي الجولة."}</p><p>الطريقة الجديدة تطلع أبطأ بالبداية، والسرعة تجي بالتكرار.</p>`;
+      const again = new Promise(r => { window.stopRace = () => r("stop"); });
+      const what = await Promise.race([waitNext("جولة ثانية", `<button type="button" class="link wide" onclick="stopRace()">كفاية اليوم</button>`).then(() => "go"), again]); await live(); more = what === "go";
+    }
+  }
+  T.learned = true; if (!T.due) T.due = plus(1); save();
+  const nx = nextLesson(), diff = before && after ? Math.round(100 * (before - after) / before) : null;
+  main.innerHTML = `<div class="page"><h1>${t.name}</h1>
+    <p class="lead">${diff === null ? (after ? `ما چنت تعرفها، وهسه تحلها بـ ${sec(after)} ثانية.` : "الطريقة وصلت، وباقي تثبت. ترجعلك باچر.") : diff > 3 ? `صرت أسرع بـ ${diff}%.` : diff >= -3 ? "نفس وقتك القديم تقريباً. الفرق يبين بعد كم يوم تكرار." : `بعدها أبطأ من طريقتك القديمة بـ ${-diff}%. هذا طبيعي بأول يوم، ونقيسها مرة ثانية بالمراجعات.`}</p>
+    ${times([["قبل الدرس", before], ["هسه", after], ["الوقت المناسب", limit(t)]])}
+    <dl class="rows"><div><dt>أبطأ خطوة</dt><dd>${worst.say}، ${sec(worst.ms)} ثانية</dd></div><div><dt>الإتقان</dt><dd>${marks(t.id)} ${Math.min(3, T.days.length)} من 3 أيام</dd></div></dl>
+    <p>${t.idea} تصير متقنة لما تحلها صح وبأقل من ${sec(limit(t))} ثانية بثلاث أيام مختلفة.</p>
+    <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">الدرس الجاي: ${nx.name}</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="btn quiet" href="#sprint-${t.id}">دقيقة سرعة</a><a class="link" href="#home">الرئيسية</a></div></div>`;
 }
+const headline = p => `<strong dir="${isAr(p.text) ? "rtl" : "ltr"}">${p.story ? p.story : plain(p.text)}${p.after && !p.story ? ` = ؟${p.after}` : ""}</strong>`;
+// أعمدة الوقت: الأقصر أحسن.
+function times(list) { const L = list.filter(x => x[1]), top = Math.max(...L.map(x => x[1])); return `<ul class="times">${L.map(([k, v], i) => `<li class="${k === "هسه" ? "now" : ""}"><span>${k}</span><b dir="ltr">${sec(v)}</b><i style="--w:${Math.max(3, Math.round(100 * v / top))}%"></i></li>`).join("")}</ul>`; }
 
 async function choose(scale, c) {
   const p = c.gen(), best = c.best(p);
-  $("#story").textContent = "يا طريقة أرخص لهاي المسألة؟"; $("#q").textContent = p.text; scale.hang(p); $("#talk").innerHTML = "";
-  $("#pad").className = "pad one"; $("#pad").innerHTML = c.ids.map(i => `<button type="button" class="btn quiet" data-i="${i}">${tech(i).name}</button>`).join("");
+  const ids = typeof c.ids === "function" ? c.ids(p) : c.ids;
+  $("#story").innerHTML = "يا طريقة أسرع لهاي المسألة؟"; drawQ(p.text, "", 0); $("#clock").textContent = ""; scale.hang(p); $("#talk").innerHTML = "";
+  $("#pad").className = "pad one"; $("#pad").innerHTML = ids.map(i => `<button type="button" class="btn quiet" data-i="${i}">${tech(i).name}</button>`).join("");
   const got = await new Promise(r => { $("#pad").onclick = e => { const b = e.target.closest("[data-i]"); if (b) r(b.dataset.i); }; });
   $("#pad").onclick = null; p.id = best;
-  $("#talk").innerHTML = `<p class="${got === best ? "good" : "bad"}">${got === best ? "اختيار صح." : `توصل بيها، بس الأرخص: ${tech(best).name}.`}</p>${solution(p)}`;
+  $("#talk").innerHTML = `<p class="${got === best ? "good" : "bad"}">${got === best ? "اختيار صح." : `توصل بيها، بس الأسرع: ${tech(best).name}.`}</p><p>${tech(best).fast}</p>${solution(p)}`;
   scale.load(p, p.ans); scale.tilt(0, 1);
   await waitNext("التالي");
 }
@@ -219,117 +266,148 @@ function plan() {
   let i = 0; while (q.length < 8 && L.length) { const t = i < 2 ? weak[i % weak.length] : pick(L); if (L.length < 2 || q[q.length - 1] !== t) q.push(t); i++; if (i > 60) break; }
   return q;
 }
-const score = id => { const l = st(id).log.slice(-8); return l.length ? l.reduce((s, x) => s + x[1], 0) / l.length : .5; };
+// الأضعف أول: غلط هواي، أو بعيد عن وقته المناسب.
+const score = id => { const l = st(id).log.slice(-8), p = pace(id); return (l.length ? l.reduce((s, x) => s + x[1], 0) / l.length : .5) - (p ? Math.max(0, p / limit(tech(id)) - .7) * .6 : .2); };
 
 async function session(list, o) {
   const id = ++run, scale = bench(bar(0, list.length, o.label)), out = [];
   for (let i = 0; i < list.length; i++) {
     setBar(i, list.length, `${o.label}، ${i + 1} من ${list.length}`);
-    const p = make(list[i], st(list[i].id).d), r = await practise(scale, p, { clock: o.clock });
-    if (id !== run) return; out.push({ p, r });
+    const t = list[i], was = pace(t.id), p = make(t, st(t.id).d), r = await practise(scale, p, { goal: o.level ? limit(t) : goal(t) });
+    if (id !== run) return; out.push({ p, r, was });
   }
-  const ok = out.filter(x => x.r.ok), avg = ok.length ? ok.reduce((s, x) => s + x.r.ms, 0) / ok.length : 0, miss = out.filter(x => !x.r.ok), nx = nextLesson();
-  let note = "";
+  const ok = out.filter(x => x.r.ok), fast = ok.filter(x => x.r.ms < limit(tech(x.p.id))), miss = out.filter(x => !x.r.ok), nx = nextLesson(), cmp = ok.filter(x => x.was);
+  const d = cmp.length ? Math.round(100 * (1 - cmp.reduce((s, x) => s + x.r.ms, 0) / cmp.reduce((s, x) => s + x.was, 0))) : null; let note = "";
   if (o.level) {
-    const win = ok.length >= list.length * .9, old = S.best[o.level];
+    const win = fast.length >= Math.ceil(list.length * .9), avg = ok.length ? mean(ok.map(x => x.r.ms)) : 0, old = S.best[o.level];
     if (win && (!old || avg < old)) { S.best[o.level] = Math.round(avg); save(); }
-    note = win ? (old && avg >= old ? `أحسن معدل إلك ${sec(old)} ثانية.` : "هذا أحسن معدل إلك لحد هسه.") : `التحدي ينحسب من ${Math.ceil(list.length * .9)} صح وفوق.`;
-  }
-  main.innerHTML = `<div class="page"><h1>${ok.length} من ${list.length}</h1><p class="lead">${ok.length ? `معدل وقتك ${sec(avg)} ثانية للمسألة.` : "نرجع لها باچر على مهل."} ${note}</p>
-    ${miss.length ? `<h2>اللي ما توازن</h2><dl class="rows">${miss.map(x => `<div><dt dir="ltr">${x.p.text} = ${x.p.ans}</dt><dd>${tech(x.p.id).name}</dd></div>`).join("")}</dl>` : ""}
-    <div class="acts">${!o.level && nx && levelOpen(nx.level) ? `<a class="btn" href="#lesson-${nx.id}">درس جديد: ${nx.name}</a>` : ""}<a class="${nx && !o.level ? "link" : "btn"}" href="#home">الرئيسية</a></div>
+    note = win ? (old && avg >= old ? `نجحت. أحسن معدل إلك ${sec(old)} ثانية.` : `نجحت، وهذا أحسن معدل إلك: ${sec(avg)} ثانية.`) : `التحدي ينحسب من ${Math.ceil(list.length * .9)} صح وبالوقت المناسب.`;
+  } else if (d !== null) note = d > 3 ? `أسرع من معدلك بـ ${d}%.` : d < -8 ? `أبطأ من معدلك بـ ${-d}% اليوم.` : "نفس معدلك تقريباً.";
+  const late = out.filter(x => x.r.ok && x.r.ms >= limit(tech(x.p.id))), weak = (late.concat(miss)[0] || {}).p;
+  main.innerHTML = `<div class="page"><h1>${fast.length} من ${list.length} بوقتها</h1><p class="lead">${ok.length} صح. ${note}</p>
+    <ul class="ans">${out.map(x => answerRow({ p: x.p, ok: x.r.ok, skipped: x.r.skipped, given: x.r.given, ms: x.r.ms }, limit(tech(x.p.id)))).join("")}</ul>
+    <div class="acts">${!o.level && nx && levelOpen(nx.level) ? `<a class="btn" href="#lesson-${nx.id}">درس جديد: ${nx.name}</a>` : ""}${weak ? `<a class="btn quiet" href="#sprint-${weak.id}">دقيقة سرعة: ${tech(weak.id).name}</a>` : ""}<a class="link" href="#home">الرئيسية</a></div>
     ${o.level ? "" : `<p class="small">باقي يوم من تاريخ: <a class="link" href="https://murtadha-najem.github.io/doomsday-trainer/">افتح مدرب حساب اليوم</a></p>`}</div>`;
+}
+
+/* دقيقة سرعة: شكد تحل صح بستين ثانية. */
+const MINUTE = 60000;
+async function sprint(t) {
+  const id = ++run, L = t ? [t] : learned(), key = t ? t.id : "all", scale = bench(bar(0, 1, "دقيقة سرعة")), out = [];
+  drawQ("60", "", 0); $("#story").textContent = t ? t.name : "كل اللي تعلمته، مخلوط"; $("#talk").innerHTML = `<p class="idea">حل أكثر عدد تكدر عليه بدقيقة. الغلط ما ينحسب.</p>${S.sprint[key] ? `<p>رقمك ${S.sprint[key]}</p>` : ""}`;
+  await waitNext("ابدأ"); if (id !== run) return;
+  const start = performance.now(), until = start + MINUTE, clock = setInterval(() => { if (id !== run) return clearInterval(clock); const left = Math.max(0, until - performance.now()); setBar(MINUTE - left, MINUTE, `باقي ${Math.ceil(left / 1000)}، صح ${out.filter(x => x.ok).length}`); }, 250);
+  while (performance.now() < until) {
+    const p = make(pick(L), t ? st(t.id).d : 1), r = await weigh(scale, p, { until }); if (id !== run) return clearInterval(clock);
+    if (r.timeout) break; record(p.id, r.ok, r.ms); keep(p, r); out.push(entry(p, r));
+    $("#talk").innerHTML = r.ok ? `<p class="good">صح</p>` : `<p class="bad">${p.ans}</p>`; await new Promise(x => setTimeout(x, r.ok ? 180 : 900)); if (id !== run) return clearInterval(clock);
+  }
+  clearInterval(clock); const n = out.filter(x => x.ok).length, old = S.sprint[key] || 0; if (n > old) { S.sprint[key] = n; save(); }
+  main.innerHTML = `<div class="page"><h1>${n} صح بدقيقة</h1><p class="lead">${n > old ? (old ? `كسرت رقمك القديم ${old}.` : "هذا رقمك الأول. المرة الجاية اكسره.") : `رقمك ${old}.`}${n ? ` يعني ${sec(mean(out.filter(x => x.ok).map(x => x.ms)))} ثانية للمسألة.` : ""}</p>
+    <div class="acts"><button type="button" class="btn" id="again">مرة ثانية</button><a class="link" href="#home">الرئيسية</a></div>${out.length ? `<ul class="ans">${out.map(x => answerRow(x, limit(tech(x.p.id)))).join("")}</ul>` : ""}</div>`;
+  $("#again").onclick = () => sprint(t);
 }
 
 /* ---------------- التشخيص ---------------- */
 
-async function placement() {
-  const id = ++run, scale = bench(bar(0, TECHS.length, "التشخيص")), items = [];
-  for (let i = 0; i < TECHS.length; i++) {
-    const t = TECHS[i]; let ok = true;
+/* الأساسي: لب كل المستويات، ويوقف عند مستوى ما تعبر منه ولا وحدة. ومستوى واحد: كل طرقه. */
+async function placement(level) {
+  const list = TECHS.filter(t => (level ? t.level === level : t.core)), id = ++run, scale = bench(bar(0, list.length, "التشخيص")), items = [], known = [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i]; let ok = true;
+    if (!level && i && t.level !== list[i - 1].level && !known.some(k => k.level === t.level - 1)) break;
+    const pair = [];
     for (let k = 0; k < 2 && ok; k++) {
-      setBar(i + k / 2, TECHS.length, "التشخيص");
-      const p = make(t, 2), r = await weigh(scale, p, { quiet: true, skip: "ما أعرف", clock: true, say: `الوقت المناسب ${sec(limit(t))} ثانية` }); if (id !== run) return;
-      items.push(Object.assign(entry(p, r), { max: limit(t) })); ok = r.ok && r.ms < limit(t);
+      setBar(i + k / 2, list.length, "التشخيص");
+      const p = make(t, 2), r = await weigh(scale, p, { quiet: true, skip: "ما أعرف", goal: limit(t) }); if (id !== run) return;
+      items.push(Object.assign(entry(p, r), { max: limit(t) })); pair.push(r); ok = r.ok && r.ms < limit(t);
     }
-    const x = st(t.id);
-    if (ok) { if (!x.learned) Object.assign(x, { learned: true, d: 2, box: 1, due: plus(1) }); if (!x.days.includes(dayOf())) x.days.push(dayOf()); }
+    const x = st(t.id), g = pair.filter(r => r.ok); if (g.length && !x.base) x.base = Math.round(mean(g.map(r => r.ms)));
+    if (ok) { known.push(t); if (!x.learned) Object.assign(x, { learned: true, d: 2, box: 1, due: plus(1) }); if (!x.days.includes(dayOf())) x.days.push(dayOf()); }
     else if (x.learned) { x.box = 0; x.due = dayOf(); }
   }
-  S.placed = true; S.place = { at: Date.now(), items }; if (!S.days.includes(dayOf())) S.days.push(dayOf()); save();
-  location.hash = "result";
+  S.placed = true; S.places.unshift({ at: Date.now(), level: level || 0, items }); if (S.places.length > 12) S.places.length = 12;
+  if (!S.days.includes(dayOf())) S.days.push(dayOf()); save(); location.hash = "result-0";
 }
 
-const passed = id => { const a = S.place.items.filter(x => x.p.id === id); return a.length === 2 && a.every(x => x.ok && x.ms < x.max); };
+const passed = (P, id) => { const a = P.items.filter(x => x.p.id === id); return a.length === 2 && a.every(x => x.ok && x.ms < (x.max || Infinity)); };
+const tested = P => TECHS.filter(t => P.items.some(x => x.p.id === t.id));
+const placeName = P => (P.level ? `تشخيص مستوى ${LEVELS[P.level - 1].name}` : "التشخيص العام");
 // سطر جواب: المسألة وجوابك والحكم، وينفتح على الحل.
 function answerRow(x, max) {
   const slow = x.ok && max && x.ms >= max, verdict = x.skipped ? "ما عرفتها" : x.ok ? (slow ? "صح، بس بطيء" : "صح") : "غلط";
-  return `<li><details><summary><span class="eq" dir="ltr">${x.p.text.replace(/نصف (\d+)/, "$1 ÷ 2")} = ${x.p.ans}</span><span class="${x.ok ? (slow ? "slow" : "good") : "bad"}">${verdict}</span>
-    <small>${x.skipped ? "بلا جواب" : `كتبت ${x.given}`}، ${sec(x.ms)} ثانية${slow ? `، والمناسب ${sec(max)}` : ""}</small></summary>${solution(x.p)}</details></li>`;
+  return `<li><details><summary><span class="eq" dir="${isAr(x.p.text) ? "rtl" : "ltr"}">${plain(x.p.text)} ${x.p.tol ? "≈" : "="} ${ltrText(`${x.p.before || ""}${x.p.ans}${x.p.after || ""}`)}</span><span class="${x.ok ? (slow ? "slow" : "good") : "bad"}">${verdict}</span>
+    <small>${x.p.story ? `${x.p.story} ` : ""}${x.skipped ? "بلا جواب" : `كتبت ${x.given}`}، ${sec(x.ms)} ثانية${slow ? `، والمناسب ${sec(max)}` : ""}</small></summary>${solution(x.p)}</details></li>`;
 }
 const when = t => new Date(t).toLocaleDateString("ar-IQ-u-nu-latn", { day: "numeric", month: "long" });
 
-function result() {
-  run++; keys = null;
-  if (!S.place) { location.hash = "stats"; return; }
-  const I = S.place.items, right = I.filter(x => x.ok), known = TECHS.filter(t => passed(t.id)), nx = nextLesson();
+function result(k) {
+  run++; keys = null; const P = S.places[k];
+  if (!P) { location.hash = "stats"; return; }
+  const I = P.items, ok = I.filter(x => x.ok), T = tested(P), known = T.filter(t => passed(P, t.id)), nx = nextLesson(), LV = LEVELS.filter(l => T.some(t => t.level === l.n));
   main.innerHTML = `<div class="page"><h1>نتيجة التشخيص</h1>
-    <p class="lead">جاوبت صح على ${right.length} من ${I.length} سؤال، ${right.filter(x => x.ms < x.max).length} منهم بالوقت المناسب. عبرت ${known.length} من ${TECHS.length} طريقة.${right.length ? ` معدل وقتك بالصح ${sec(right.reduce((a, x) => a + x.ms, 0) / right.length)} ثانية.` : ""}</p>
-    <dl class="rows">${LEVELS.map(l => { const T = TECHS.filter(t => t.level === l.n); return `<div><dt>${l.name}</dt><dd>${T.filter(t => passed(t.id)).length} من ${T.length}</dd></div>`; }).join("")}</dl>
-    <p class="small">الطريقة تعبرها بجوابين صح ضمن الوقت المناسب إلها. الصح البطيء ما يعبرها، لأن المهم تعرفها بسرعة. اضغط أي مسألة حتى تشوف حلها.</p>
+    <p class="lead">جاوبت صح على ${ok.length} من ${I.length} سؤال، ${ok.filter(x => x.ms < (x.max || Infinity)).length} منهم بالوقت المناسب. عبرت ${known.length} من ${T.length} طريقة.${ok.length ? ` معدل وقتك بالصح ${sec(mean(ok.map(x => x.ms)))} ثانية.` : ""}</p>
+    <dl class="rows">${LV.map(l => { const U = T.filter(t => t.level === l.n); return `<div><dt>${l.name}</dt><dd>${U.filter(t => passed(P, t.id)).length} من ${U.length}</dd></div>`; }).join("")}</dl>
+    <p class="small">${P.level ? "" : `يفحص الطرق الأساسية، ويوقف عند مستوى ما تعبر منه شي. `}الطريقة تعبرها بجوابين صح ضمن الوقت المناسب. الصح البطيء ما يعبرها. اضغط أي مسألة حتى تشوف حلها.</p>
     <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">ابدأ بـ «${nx.name}»</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="link" href="#home">الرئيسية</a></div>
-    ${TECHS.map(t => `<section class="group"><h2>${t.name} <span class="${passed(t.id) ? "good" : "slow"}">${passed(t.id) ? "عبرتها" : "تحتاج درسها"}</span></h2><ul class="ans">${I.filter(x => x.p.id === t.id).map(x => answerRow(x, x.max)).join("")}</ul></section>`).join("")}
-    <p class="small">تشخيص يوم ${when(S.place.at)}. تلگاه بأي وقت بصفحة «أداؤك».</p></div>`;
+    ${T.map(t => `<section class="group"><h2>${t.name} <span class="${passed(P, t.id) ? "good" : "slow"}">${passed(P, t.id) ? "عبرتها" : "تحتاج درسها"}</span></h2><ul class="ans">${I.filter(x => x.p.id === t.id).map(x => answerRow(x, x.max)).join("")}</ul></section>`).join("")}
+    <p class="small">${placeName(P)}، يوم ${when(P.at)}. تلگاه بأي وقت بصفحة «أداؤك».</p></div>`;
 }
 
 /* ---------------- الرئيسية والأداء ---------------- */
 
 const marks = id => `<span class="marks" role="img" aria-label="${Math.min(3, st(id).days.length)} من 3">${[0, 1, 2].map(i => `<i class="${i < st(id).days.length ? "on" : ""}"></i>`).join("")}</span>`;
 
+let openLevel = 0;
 function home() {
   run++; keys = null;
-  const L = learned(), nx = nextLesson(), due = L.filter(t => st(t.id).due <= dayOf()).length, begun = S.placed || L.length;
+  const T = learned(), nx = nextLesson(), due = T.filter(t => st(t.id).due <= dayOf()).length, begun = S.placed || T.length, G = gain(), cur = openLevel || (nx ? nx.level : LEVELS.length);
   const act = !begun ? `<a class="btn" href="#placement">ابدأ بالتشخيص</a><a class="link" href="#lesson-comp">أو من أول درس</a>`
-    : `${L.length ? `<a class="btn" href="#today">جلسة اليوم</a>` : ""}${nx ? `<a class="${L.length ? "btn quiet" : "btn"}" href="#lesson-${nx.id}">درس: ${nx.name}</a>` : ""}`;
+    : `${T.length ? `<a class="btn" href="#today">جلسة اليوم</a>` : ""}${nx ? `<a class="${T.length ? "btn quiet" : "btn"}" href="#lesson-${nx.id}">درس: ${nx.name}</a>` : ""}${T.length > 2 ? `<a class="link" href="#sprint">دقيقة سرعة</a>` : ""}`;
   main.innerHTML = `<section class="hero"><div class="hang" id="hang"></div><div class="word"><h1>حساب الهواء</h1>
-      <p class="lead">${begun ? `${due ? `عندك ${count(due, "مراجعة وحدة", "مراجعتين", "مراجعات", "مراجعة")} اليوم` : "ماكو مراجعة متأخرة اليوم"}، وتدربت ${count(S.days.length, "يوم واحد", "يومين", "أيام", "يوم")} لحد هسه.` : "هذا الاسم القديم للحساب الذهني: «حساب الأموال العظيمة في الخيال بلا كتابة». چان ينفع التجار بالسفر، وهسه ينفعك بالباص."}</p>
-      <div class="acts">${act}</div>${begun ? "" : `<p class="small">التشخيص حوالي ثلاث دقايق، ويعبرك من اللي تعرفه.</p>`}${S.placed ? `<p class="small"><a class="link" href="#${S.place ? "result" : "stats"}">نتيجة التشخيص</a></p>` : ""}</div></section>
-    <section class="levels">${LEVELS.map(l => { const open = levelOpen(l.n); return `<div class="level ${open ? "" : "shut"}"><header><h2><span>${l.n}</span> ${l.name}</h2><p>${open ? l.about : `يفتح لما تخلص المستوى ${l.n - 1}.`}</p></header>
-      <ul>${TECHS.filter(t => t.level === l.n).map(t => `<li>${open ? `<a href="#lesson-${t.id}">` : "<span>"}<b>${t.name}</b>${marks(t.id)}${open ? "</a>" : "</span>"}</li>`).join("")}</ul>
-      ${levelDone(l.n) ? `<a class="link" href="#challenge-${l.n}">تحدي المستوى: 10 مسائل بوقت${S.best[l.n] ? `، أحسن معدل ${sec(S.best[l.n])} ثانية` : ""}</a>` : ""}</div>`; }).join("")}
-      <p class="small">بعدها: التقدير، القسمة، النسب، المربعات، ورقمين برقمين.</p></section>`;
+      <p class="lead">${begun ? `${G && G.pct > 0 ? `صرت أسرع بـ <strong>${G.pct}%</strong> من أول ما بديت، بـ ${count(G.n, "طريقة وحدة", "طريقتين", "طرق", "طريقة")}. ` : ""}${due ? `عندك ${count(due, "مراجعة وحدة", "مراجعتين", "مراجعات", "مراجعة")} اليوم.` : "ماكو مراجعة متأخرة اليوم."}` : "هذا الاسم القديم للحساب الذهني: «حساب الأموال العظيمة في الخيال بلا كتابة». تتعلم طرق، ونقيس وقتك قبلها وبعدها."}</p>
+      <div class="acts">${act}</div><p class="small">${begun ? (S.placed ? `<a class="link" href="#${S.places.length ? "result-0" : "stats"}">نتيجة التشخيص</a>` : "") : "التشخيص حوالي خمس دقايق، ويعبرك من اللي تعرفه وبوقته."}</p></div></section>
+    <section class="levels">${LEVELS.map(l => { const open = levelOpen(l.n), U = TECHS.filter(t => t.level === l.n), n = U.filter(t => st(t.id).learned).length, row = t => `<li>${open ? `<a href="#lesson-${t.id}">` : "<span>"}<b>${t.name}</b><small dir="ltr">${pace(t.id) ? sec(pace(t.id)) : ""}</small>${marks(t.id)}${open ? "</a>" : "</span>"}</li>`;
+      return `<details class="level ${open ? "" : "shut"}" data-n="${l.n}" ${l.n === cur ? "open" : ""}><summary><h2><span>${l.n}</span> ${l.name}</h2><em>${open ? `${n} من ${U.length}` : "مقفول"}</em></summary><p>${l.about}${open ? "" : ` يفتح لما تخلص أساسيات المستوى ${l.n - 1}، أو تعبرها بالتشخيص.`}</p>
+      <ul>${U.filter(t => t.core).map(row).join("")}</ul>${U.some(t => !t.core) ? `<h3>إضافية</h3><ul>${U.filter(t => !t.core).map(row).join("")}</ul>` : ""}
+      <div class="acts"><a class="link" href="#placement-${l.n}">اختبر نفسك بهذا المستوى</a>${levelDone(l.n) ? `<a class="link" href="#challenge-${l.n}">التحدي: 10 مسائل بوقتها${S.best[l.n] ? `، أحسن معدل ${sec(S.best[l.n])}` : ""}</a>` : ""}</div></details>`; }).join("")}
+      <p class="small">الرقم يم كل طريقة هو معدل وقتك بيها. بعدها: المربعات، ورقمين برقمين، والجذور.</p></section>`;
+  document.querySelectorAll(".level").forEach(d => d.addEventListener("toggle", () => { if (d.open) { openLevel = +d.dataset.n; document.querySelectorAll(".level[open]").forEach(o => { if (o !== d) o.open = false; }); } }));
   const s = new Scale($("#hang")), t = tech("addr"), p = make(t, 1);
   s.load(p, p.ans); s.tilt(1, 1); requestAnimationFrame(() => requestAnimationFrame(() => s.tilt(0, 1)));
 }
 
 function stats() {
   run++; keys = null;
-  const mean = a => a.reduce((s, x) => s + x[2], 0) / a.length, L = TECHS.filter(t => st(t.id).log.length);
-  main.innerHTML = `<div class="page wide"><h1>أداؤك</h1>${L.length ? `<p class="lead">تدربت ${count(S.days.length, "يوم واحد", "يومين", "أيام", "يوم")}. «أول وقت» معدل أول خمس أجوبة صح، و«هسه» معدل آخر خمس.</p>
-    <table><thead><tr><th>التقنية</th><th>صح</th><th>أول وقت</th><th>هسه</th><th>الإتقان</th></tr></thead><tbody>${L.map(t => { const g = st(t.id).log.filter(x => x[1]), all = st(t.id).log;
-      return `<tr><th>${t.name}</th><td>${Math.round(100 * g.length / all.length)}%</td><td>${g.length ? sec(mean(g.slice(0, 5))) : ""}</td><td>${g.length > 5 ? sec(mean(g.slice(-5))) : ""}</td><td>${marks(t.id)}</td></tr>`; }).join("")}</tbody></table>`
-    : `<p class="lead">ماكو أجوبة بعد. أول درس يبدي يملي هاي الصفحة.</p>`}
-    <h2>التشخيص</h2>${S.place ? `<p>يوم ${when(S.place.at)}: عبرت ${TECHS.filter(t => passed(t.id)).length} من ${TECHS.length} طريقة. <a class="link" href="#result">شوف كل أجوبتك</a></p>` : S.placed ? `<p>كملت التشخيص قبل ما يصير الموقع يحفظ أجوبته، فتفاصيله ما موجودة. الطرق اللي عبرتها محفوظة: ${learned().map(t => t.name).join("، ") || "ولا وحدة"}.</p>` : `<p>ما سويته بعد.</p>`}
+  const T = TECHS.filter(t => st(t.id).log.length), G = gain();
+  main.innerHTML = `<div class="page wide"><h1>أداؤك</h1>${T.length ? `<p class="lead">${G ? (G.pct > 0 ? `أسرع بـ ${G.pct}% من أول ما بديت.` : "بعدك بنفس سرعة البداية تقريباً.") : "حل كم مسألة بعد حتى نقارن سرعتك."} تدربت ${count(S.days.length, "يوم واحد", "يومين", "أيام", "يوم")}.</p>
+    <table><thead><tr><th>الطريقة</th><th>قبل</th><th>هسه</th><th>المناسب</th><th>صح</th><th>الإتقان</th></tr></thead><tbody>${T.map(t => { const l = st(t.id).log, b = base(t.id), p = pace(t.id);
+      return `<tr><th><a href="#sprint-${t.id}">${t.name}</a></th><td>${b ? sec(b) : ""}</td><td class="${p && p < limit(t) ? "good" : p ? "bad" : ""}">${p ? sec(p) : ""}</td><td>${sec(limit(t))}</td><td>${Math.round(100 * right(t.id).length / l.length)}%</td><td>${marks(t.id)}</td></tr>`; }).join("")}</tbody></table><p class="small">الأوقات بالثواني. «هسه» وسيط آخر خمس أجوبة صح. اضغط اسم الطريقة حتى تتدرب عليها دقيقة سرعة.</p>`
+    : `<p class="lead">ماكو أجوبة تدريب بعد. أول درس يبدي يملي هاي الصفحة.</p>`}
+    <h2>التشخيص</h2>${S.places.length ? `<ul class="plain">${S.places.map((P, i) => `<li><a class="link" href="#result-${i}">${placeName(P)}، ${when(P.at)}</a>: عبرت ${tested(P).filter(t => passed(P, t.id)).length} من ${tested(P).length}</li>`).join("")}</ul>` : S.placed ? `<p>كملت التشخيص قبل ما يصير الموقع يحفظ أجوبته، فتفاصيله ما موجودة. الطرق اللي عبرتها محفوظة: ${learned().map(t => t.name).join("، ") || "ولا وحدة"}.</p>` : `<p>ما سويته بعد.</p>`}
     <p><a class="link" href="#placement">${S.placed ? "أعد التشخيص" : "ابدأ التشخيص"}</a></p>
     ${S.hist.length ? `<h2>آخر أجوبتك بالتدريب</h2><ul class="ans">${S.hist.slice(0, 40).map(x => answerRow(x, limit(tech(x.p.id)))).join("")}</ul>` : ""}
-    <div class="acts"><label class="tog"><input type="checkbox" id="clk" ${S.clock ? "checked" : ""}> أظهر الوقت وأنا أحل</label>${L.length ? `<button type="button" class="link" id="reset">صفّر التقدم</button>` : ""}</div></div>`;
-  $("#clk").onchange = e => { S.clock = e.target.checked; save(); };
+    <div class="acts"><label class="tog"><input type="checkbox" id="clk" ${S.hide ? "" : "checked"}> أظهر الوقت وأنا أحل</label>${T.length ? `<button type="button" class="link" id="reset">صفّر التقدم</button>` : ""}</div></div>`;
+  $("#clk").onchange = e => { S.hide = !e.target.checked; save(); };
   if ($("#reset")) $("#reset").onclick = () => { if (confirm("تصفير كل التقدم؟ ما يرجع بعدها.")) { S = fresh(); save(); stats(); } };
 }
 
 /* ---------------- التنقل والسماء ---------------- */
 
 function route() {
-  const h = location.hash.slice(1), m = h.match(/^(lesson|challenge)-(\w+)$/);
+  const h = location.hash.slice(1), m = h.match(/^(lesson|challenge|sprint|placement|result)-(\w+)$/);
   keys = null; window.scrollTo(0, 0);
-  document.body.dataset.page = m ? "work" : h === "today" || h === "placement" ? "work" : h || "home";
+  document.body.dataset.page = m && m[1] === "result" ? "result" : m || ["today", "placement", "sprint"].includes(h) ? "work" : h || "home";
   document.querySelectorAll(".top nav a").forEach(a => a.toggleAttribute("aria-current", a.hash === `#${h || "home"}`));
   if (m && m[1] === "lesson" && tech(m[2]) && levelOpen(tech(m[2]).level)) return lesson(tech(m[2]));
-  if (m && m[1] === "challenge" && LEVELS[m[2] - 1] && levelDone(+m[2])) { const a = TECHS.filter(t => t.level === +m[2]); return session(shuffle(Array.from({ length: 10 }, (_, i) => a[i % a.length])), { label: `تحدي ${LEVELS[m[2] - 1].name}`, level: +m[2], clock: true }); }
+  if (m && m[1] === "challenge" && LEVELS[m[2] - 1] && levelDone(+m[2])) { const a = learned().filter(t => t.level === +m[2]); return session(shuffle(Array.from({ length: 10 }, (_, i) => a[i % a.length])), { label: `تحدي ${LEVELS[m[2] - 1].name}`, level: +m[2] }); }
   if (h === "today" && learned().length) return session(plan(), { label: "جلسة اليوم" });
   if (h === "placement") return placement();
   if (h === "stats") return stats();
-  if (h === "result") return result();
+  if (m && m[1] === "result") return result(+m[2]);
+  if (m && m[1] === "placement" && LEVELS[m[2] - 1]) return placement(+m[2]);
+  if (m && m[1] === "sprint" && tech(m[2]) && st(m[2]).learned) return sprint(tech(m[2]));
+  if (h === "sprint" && learned().length) return sprint(null);
   document.body.dataset.page = "home"; home();
 }
 function sky() { const h = new Date().getHours(); document.documentElement.dataset.sky = h >= 6 && h < 18 ? "day" : "night"; }
