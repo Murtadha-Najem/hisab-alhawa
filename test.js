@@ -1,6 +1,6 @@
 // node test.js [show] : كل خطوة لازم توازن، والجواب ينفحص بحساب مستقل من نص السؤال، وكل حالة لازم تطلع بالسحب الطبيعي.
 const fs = require("fs"), vm = require("vm"), path = require("path");
-const src = fs.readFileSync(path.join(__dirname, "content.js"), "utf8");
+const src = ["content.js", "content-squares.js"].map(f => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
 const { TECHS, total, LEVELS } = vm.runInNewContext(src + ";({ TECHS, total, LEVELS })", { Math, console });
 const N = 2500, bad = {}, share = {}; let n = 0;
 const eq = (a, b, e) => Math.abs(a - b) < (e || 1e-6);
@@ -30,7 +30,7 @@ for (const t of TECHS) {
     s.forEach((x, j) => { if (!balanced(x)) err.push(`step ${j} unbalanced: ${x.say}`); if (!Number.isFinite(x.ans) || x.ans < 0 || String(x.ans).length > 9) err.push(`step ${j} value ${x.ans}`); if (/undefined|NaN|\d\.\d{5}/.test(x.say + " " + x.r.concat(x.l).map(w => w.label || w).join(" "))) err.push(`text ${j}: ${x.say}`); });
     const last = s.length ? s[s.length - 1].ans : NaN, ok = g => (p.tol ? Math.abs(g - p.ans) <= p.ans * p.tol : Math.abs(g - (p.exact ?? p.ans)) <= (p.near || 0) + 1e-6);
     if (!ok(last)) err.push(`last step ${last}`); if (!ok(p.ans)) err.push("own answer refused");
-    const mine = own[t.id] ? own[t.id](p) : eval(p.text.replace(/نصف (\d+)/, "$1/2").replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-"));
+    const mine = own[t.id] ? own[t.id](p) : eval(p.text.replace(/نصف (\d+)/, "$1/2").replace(/²/g, "**2").replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-"));
     if (!(p.tol ? Math.abs(mine - p.ans) < 1 : p.near ? Math.abs(mine - p.ans) <= p.near : eq(mine, p.ans, 1e-4))) err.push(`independent answer ${mine}`);
     for (const g of [p.ans + 1, p.ans + 10, 0, p.ans * 10, 7]) if (typeof t.wrong(p, g) !== "string") err.push("wrong() text");
     if (err.length) err1(`${d} | ${p.story || ""} ${p.text} | ${p.ans} | ${err.slice(0, 2).join("; ")}`);
@@ -41,5 +41,5 @@ for (const t of TECHS) {
 function tech2(id) { return TECHS.find(t => t.id === id); }
 console.log("techniques", TECHS.length, "levels", LEVELS.length, "cases", TECHS.reduce((s, t) => s + t.cases.length, 0), "problems", n, "bad", Object.values(bad).reduce((s, b) => s + b.length, 0));
 for (const [k, b] of Object.entries(bad)) console.log(k, b.length, "\n   " + [...new Set(b)].slice(0, 4).join("\n   "));
-if (process.argv[2] === "show") for (const t of TECHS) console.log(t.id.padEnd(6), share[t.id].join("/").padEnd(14), Array.from({ length: 5 }, () => { const p = t.raw(2); return `${(p.story || "").replace(/<[^>]+>/g, "")} ${p.text.replace(/<[^>]+>/g, "")} = ${p.ans}${p.after || ""}`.trim(); }).join(" | "));
+if (process.argv[2] === "show") for (const t of TECHS.filter(t => t.level >= (+process.argv[3] || 1))) console.log(t.id.padEnd(6), share[t.id].join("/").padEnd(14), Array.from({ length: 5 }, () => { const p = t.raw(2); return `${(p.story || "").replace(/<[^>]+>/g, "")} ${p.text.replace(/<[^>]+>/g, "")} = ${p.ans}${p.after || ""}`.trim(); }).join(" | "));
 process.exit(Object.keys(bad).length ? 1 : 0);
