@@ -11,7 +11,7 @@ const count = (n, one, two, few, many) => (n === 1 ? one : n === 2 ? two : n <= 
 
 /* ---------------- الحفظ ---------------- */
 
-const fresh = () => ({ tech: {}, days: [], placed: false, clock: false, best: {} });
+const fresh = () => ({ tech: {}, days: [], placed: false, clock: false, best: {}, place: null, hist: [] });
 let S = fresh();
 try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
@@ -21,13 +21,15 @@ const nextLesson = () => TECHS.find(t => !st(t.id).learned);
 const levelOpen = n => n === 1 || TECHS.filter(t => t.level < n).every(t => st(t.id).learned);
 const levelDone = n => TECHS.filter(t => t.level === n).every(t => st(t.id).learned);
 const GAPS = [1, 2, 4, 8, 16, 30];
+const limit = t => t.slow * 1.25;   // الوقت المناسب للطريقة: وقتها المستهدف وربع زيادة للقراءة والكتابة
 
-// يسجل أول محاولة بس. الإتقان = صح بثلاث أيام مختلفة، والصعوبة تتبع نسبة نجاحك.
+// يسجل أول محاولة بس. الإتقان = صح وبالوقت المناسب بثلاث أيام مختلفة. الصح البطيء يرجعلك باچر.
 function record(id, ok, ms) {
   const t = st(id), today = dayOf();
   t.log.push([Date.now(), ok ? 1 : 0, Math.round(ms), t.d]);
   if (t.log.length > 200) t.log.shift();
-  if (ok) {
+  if (ok && ms >= limit(tech(id))) { if (!t.due || t.due <= today) t.due = plus(1); }
+  else if (ok) {
     if (!t.days.includes(today)) t.days.push(today);
     if (!t.due || t.due <= today) { t.due = plus(GAPS[Math.min(t.box, GAPS.length - 1)]); t.box++; }
   } else { t.box = 0; t.due = plus(1); }
@@ -37,6 +39,10 @@ function record(id, ok, ms) {
   if (!S.days.includes(today)) S.days.push(today);
   save();
 }
+
+// آخر الأجوبة بنصها، حتى ترجعلها من صفحة «أداؤك».
+const entry = (p, r) => ({ p, given: r.given, ok: r.ok, skipped: !!r.skipped, ms: Math.round(r.ms), at: Date.now() });
+function keep(p, r) { S.hist.unshift(entry(p, r)); if (S.hist.length > 150) S.hist.length = 150; save(); }
 
 const recent = [];
 function make(t, d) {
@@ -115,9 +121,9 @@ const solution = p => listed(tech(p.id).steps(p));
 async function practise(scale, p, opts) {
   const id = run, t = tech(p.id), r = await weigh(scale, p, opts);
   if (id !== run) return new Promise(() => {});
-  record(p.id, r.ok, r.ms);
-  const slow = r.ok && r.ms > t.slow * 1.6;
-  if (r.ok) $("#talk").innerHTML = `<p class="good">توازن${slow ? `، بـ ${sec(r.ms)} ثانية. ${t.idea}` : ""}</p>`;
+  record(p.id, r.ok, r.ms); keep(p, r);
+  const slow = r.ok && r.ms >= limit(t);
+  if (r.ok) $("#talk").innerHTML = `<p class="good">توازن بـ ${sec(r.ms)} ثانية</p>${slow ? `<p>الوقت المناسب ${sec(limit(t))}. ${t.idea}</p>` : ""}`;
   else {
     const why = r.skipped ? "" : t.wrong(p, r.given);
     setTimeout(() => { if (id !== run || !$("#talk .sol")) return; const o = $("#q output"); if (o) { o.className = "fixed"; o.textContent = p.ans; } scale.load(p, p.ans); scale.tilt(0, 1); }, r.skipped ? 0 : 1100);
@@ -182,14 +188,14 @@ async function lesson(t) {
   at(5, "المقارنة");
   let again; do again = make(t, 1); while (String(again.ans).length !== String(cold.ans).length);
   const after = await weigh(scale, again, { say: "نفس نوع أول مسألة. شوف الفرق." }); await live();
-  record(t.id, after.ok, after.ms);
+  record(t.id, after.ok, after.ms); keep(again, after);
   const T = st(t.id); T.learned = true; if (!T.due) T.due = plus(1); save();
   const nx = nextLesson();
   main.innerHTML = `<div class="page"><h1>${t.name}</h1><p class="lead">${t.idea}</p>
     <dl class="rows"><div><dt>قبل الدرس</dt><dd>${before.skipped ? "ما تعرفها" : `${before.ok ? "صح" : "غلط"}، ${sec(before.ms)} ثانية`}</dd></div>
     <div><dt>بعد الدرس</dt><dd>${after.ok ? "صح" : `غلط، الجواب ${again.ans}`}، ${sec(after.ms)} ثانية</dd></div>
     <div><dt>الإتقان</dt><dd>${marks(t.id)} ${Math.min(3, T.days.length)} من 3 أيام</dd></div></dl>
-    <p>ترجعلك باچر بالجلسة اليومية. تصير متقنة لما تحلها صح بثلاث أيام مختلفة.</p>
+    <p>ترجعلك باچر بالجلسة اليومية. تصير متقنة لما تحلها صح وبالوقت المناسب (${sec(limit(t))} ثانية) بثلاث أيام مختلفة.</p>
     <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">الدرس الجاي: ${nx.name}</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="link" href="#home">الرئيسية</a></div></div>`;
 }
 
@@ -238,24 +244,42 @@ async function session(list, o) {
 /* ---------------- التشخيص ---------------- */
 
 async function placement() {
-  const id = ++run, scale = bench(bar(0, TECHS.length, "التشخيص")), known = [];
-  $("#story").textContent = "";
+  const id = ++run, scale = bench(bar(0, TECHS.length, "التشخيص")), items = [];
   for (let i = 0; i < TECHS.length; i++) {
     const t = TECHS[i]; let ok = true;
     for (let k = 0; k < 2 && ok; k++) {
       setBar(i + k / 2, TECHS.length, "التشخيص");
-      const r = await weigh(scale, make(t, 2), { quiet: true, skip: "ما أعرف" }); if (id !== run) return;
-      ok = r.ok && r.ms < t.slow * 1.7;
+      const p = make(t, 2), r = await weigh(scale, p, { quiet: true, skip: "ما أعرف", clock: true, say: `الوقت المناسب ${sec(limit(t))} ثانية` }); if (id !== run) return;
+      items.push(Object.assign(entry(p, r), { max: limit(t) })); ok = r.ok && r.ms < limit(t);
     }
-    if (ok) known.push(t);
+    const x = st(t.id);
+    if (ok) { if (!x.learned) Object.assign(x, { learned: true, d: 2, box: 1, due: plus(1) }); if (!x.days.includes(dayOf())) x.days.push(dayOf()); }
+    else if (x.learned) { x.box = 0; x.due = dayOf(); }
   }
-  known.forEach(t => { const x = st(t.id); x.learned = true; x.d = 2; x.box = 1; x.due = plus(1); if (!x.days.includes(dayOf())) x.days.push(dayOf()); });
-  S.placed = true; if (!S.days.includes(dayOf())) S.days.push(dayOf()); save();
-  const nx = nextLesson();
-  main.innerHTML = `<div class="page"><h1>${known.length ? `تعرف ${known.length} من ${TECHS.length}` : "نبدي من البداية"}</h1>
-    <p class="lead">${nx ? `نبدي بـ «${nx.name}».` : "عبرت الدفعة الأولى كلها. الجلسة اليومية تثبتها."}</p>
-    ${known.length ? `<p>عبرتك من: ${known.map(t => t.name).join("، ")}. تبقى ترجعلك بالمراجعة، وتكدر تفتح درسها بأي وقت.</p>` : ""}
-    <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">ابدأ الدرس</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="link" href="#home">الرئيسية</a></div></div>`;
+  S.placed = true; S.place = { at: Date.now(), items }; if (!S.days.includes(dayOf())) S.days.push(dayOf()); save();
+  location.hash = "result";
+}
+
+const passed = id => { const a = S.place.items.filter(x => x.p.id === id); return a.length === 2 && a.every(x => x.ok && x.ms < x.max); };
+// سطر جواب: المسألة وجوابك والحكم، وينفتح على الحل.
+function answerRow(x, max) {
+  const slow = x.ok && max && x.ms >= max, verdict = x.skipped ? "ما عرفتها" : x.ok ? (slow ? "صح، بس بطيء" : "صح") : "غلط";
+  return `<li><details><summary><span class="eq" dir="ltr">${x.p.text.replace(/نصف (\d+)/, "$1 ÷ 2")} = ${x.p.ans}</span><span class="${x.ok ? (slow ? "slow" : "good") : "bad"}">${verdict}</span>
+    <small>${x.skipped ? "بلا جواب" : `كتبت ${x.given}`}، ${sec(x.ms)} ثانية${slow ? `، والمناسب ${sec(max)}` : ""}</small></summary>${solution(x.p)}</details></li>`;
+}
+const when = t => new Date(t).toLocaleDateString("ar-IQ-u-nu-latn", { day: "numeric", month: "long" });
+
+function result() {
+  run++; keys = null;
+  if (!S.place) { location.hash = "stats"; return; }
+  const I = S.place.items, right = I.filter(x => x.ok), known = TECHS.filter(t => passed(t.id)), nx = nextLesson();
+  main.innerHTML = `<div class="page"><h1>نتيجة التشخيص</h1>
+    <p class="lead">جاوبت صح على ${right.length} من ${I.length} سؤال، ${right.filter(x => x.ms < x.max).length} منهم بالوقت المناسب. عبرت ${known.length} من ${TECHS.length} طريقة.${right.length ? ` معدل وقتك بالصح ${sec(right.reduce((a, x) => a + x.ms, 0) / right.length)} ثانية.` : ""}</p>
+    <dl class="rows">${LEVELS.map(l => { const T = TECHS.filter(t => t.level === l.n); return `<div><dt>${l.name}</dt><dd>${T.filter(t => passed(t.id)).length} من ${T.length}</dd></div>`; }).join("")}</dl>
+    <p class="small">الطريقة تعبرها بجوابين صح ضمن الوقت المناسب إلها. الصح البطيء ما يعبرها، لأن المهم تعرفها بسرعة. اضغط أي مسألة حتى تشوف حلها.</p>
+    <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">ابدأ بـ «${nx.name}»</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="link" href="#home">الرئيسية</a></div>
+    ${TECHS.map(t => `<section class="group"><h2>${t.name} <span class="${passed(t.id) ? "good" : "slow"}">${passed(t.id) ? "عبرتها" : "تحتاج درسها"}</span></h2><ul class="ans">${I.filter(x => x.p.id === t.id).map(x => answerRow(x, x.max)).join("")}</ul></section>`).join("")}
+    <p class="small">تشخيص يوم ${when(S.place.at)}. تلگاه بأي وقت بصفحة «أداؤك».</p></div>`;
 }
 
 /* ---------------- الرئيسية والأداء ---------------- */
@@ -269,7 +293,7 @@ function home() {
     : `${L.length ? `<a class="btn" href="#today">جلسة اليوم</a>` : ""}${nx ? `<a class="${L.length ? "btn quiet" : "btn"}" href="#lesson-${nx.id}">درس: ${nx.name}</a>` : ""}`;
   main.innerHTML = `<section class="hero"><div class="hang" id="hang"></div><div class="word"><h1>حساب الهواء</h1>
       <p class="lead">${begun ? `${due ? `عندك ${count(due, "مراجعة وحدة", "مراجعتين", "مراجعات", "مراجعة")} اليوم` : "ماكو مراجعة متأخرة اليوم"}، وتدربت ${count(S.days.length, "يوم واحد", "يومين", "أيام", "يوم")} لحد هسه.` : "هذا الاسم القديم للحساب الذهني: «حساب الأموال العظيمة في الخيال بلا كتابة». چان ينفع التجار بالسفر، وهسه ينفعك بالباص."}</p>
-      <div class="acts">${act}</div>${begun ? "" : `<p class="small">التشخيص حوالي ثلاث دقايق، ويعبرك من اللي تعرفه.</p>`}</div></section>
+      <div class="acts">${act}</div>${begun ? "" : `<p class="small">التشخيص حوالي ثلاث دقايق، ويعبرك من اللي تعرفه.</p>`}${S.placed ? `<p class="small"><a class="link" href="#${S.place ? "result" : "stats"}">نتيجة التشخيص</a></p>` : ""}</div></section>
     <section class="levels">${LEVELS.map(l => { const open = levelOpen(l.n); return `<div class="level ${open ? "" : "shut"}"><header><h2><span>${l.n}</span> ${l.name}</h2><p>${open ? l.about : `يفتح لما تخلص المستوى ${l.n - 1}.`}</p></header>
       <ul>${TECHS.filter(t => t.level === l.n).map(t => `<li>${open ? `<a href="#lesson-${t.id}">` : "<span>"}<b>${t.name}</b>${marks(t.id)}${open ? "</a>" : "</span>"}</li>`).join("")}</ul>
       ${levelDone(l.n) ? `<a class="link" href="#challenge-${l.n}">تحدي المستوى: 10 مسائل بوقت${S.best[l.n] ? `، أحسن معدل ${sec(S.best[l.n])} ثانية` : ""}</a>` : ""}</div>`; }).join("")}
@@ -285,6 +309,9 @@ function stats() {
     <table><thead><tr><th>التقنية</th><th>صح</th><th>أول وقت</th><th>هسه</th><th>الإتقان</th></tr></thead><tbody>${L.map(t => { const g = st(t.id).log.filter(x => x[1]), all = st(t.id).log;
       return `<tr><th>${t.name}</th><td>${Math.round(100 * g.length / all.length)}%</td><td>${g.length ? sec(mean(g.slice(0, 5))) : ""}</td><td>${g.length > 5 ? sec(mean(g.slice(-5))) : ""}</td><td>${marks(t.id)}</td></tr>`; }).join("")}</tbody></table>`
     : `<p class="lead">ماكو أجوبة بعد. أول درس يبدي يملي هاي الصفحة.</p>`}
+    <h2>التشخيص</h2>${S.place ? `<p>يوم ${when(S.place.at)}: عبرت ${TECHS.filter(t => passed(t.id)).length} من ${TECHS.length} طريقة. <a class="link" href="#result">شوف كل أجوبتك</a></p>` : S.placed ? `<p>كملت التشخيص قبل ما يصير الموقع يحفظ أجوبته، فتفاصيله ما موجودة. الطرق اللي عبرتها محفوظة: ${learned().map(t => t.name).join("، ") || "ولا وحدة"}.</p>` : `<p>ما سويته بعد.</p>`}
+    <p><a class="link" href="#placement">${S.placed ? "أعد التشخيص" : "ابدأ التشخيص"}</a></p>
+    ${S.hist.length ? `<h2>آخر أجوبتك بالتدريب</h2><ul class="ans">${S.hist.slice(0, 40).map(x => answerRow(x, limit(tech(x.p.id)))).join("")}</ul>` : ""}
     <div class="acts"><label class="tog"><input type="checkbox" id="clk" ${S.clock ? "checked" : ""}> أظهر الوقت وأنا أحل</label>${L.length ? `<button type="button" class="link" id="reset">صفّر التقدم</button>` : ""}</div></div>`;
   $("#clk").onchange = e => { S.clock = e.target.checked; save(); };
   if ($("#reset")) $("#reset").onclick = () => { if (confirm("تصفير كل التقدم؟ ما يرجع بعدها.")) { S = fresh(); save(); stats(); } };
@@ -302,9 +329,14 @@ function route() {
   if (h === "today" && learned().length) return session(plan(), { label: "جلسة اليوم" });
   if (h === "placement") return placement();
   if (h === "stats") return stats();
+  if (h === "result") return result();
   document.body.dataset.page = "home"; home();
 }
 function sky() { const h = new Date().getHours(); document.documentElement.dataset.sky = h >= 6 && h < 18 ? "day" : "night"; }
 sky(); setInterval(sky, 600000);
 addEventListener("hashchange", route); route();
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  const had = !!navigator.serviceWorker.controller;   // نسخة جديدة نزلت: جدد الصفحة، بس مو بنص مسألة
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && document.body.dataset.page !== "work") location.reload(); });
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}

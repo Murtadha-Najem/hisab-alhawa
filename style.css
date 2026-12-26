@@ -66,3 +66,8 @@ table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 1rem;
   .bench { min-height: calc(100dvh - 20px); }
 }
 @media (prefers-reduced-motion: reduce) { .beam, .pan { transition: none; } }
+
+/* الأجوبة */
+.group { margin-top: 22px; } .group h2 { display: flex; justify-content: space-between; gap: 12px; } .group h2 span { font-size: 1rem; } .slow { color: var(--dim); font-weight: 500; }
+.ans { border-top: 1px solid var(--line); margin-top: 6px; } .ans li { border-bottom: 1px solid var(--line); } .ans summary { display: grid; grid-template-columns: 1fr auto; gap: 0 14px; padding: 9px 0; cursor: pointer; list-style: none; } .ans summary::-webkit-details-marker { display: none; }
+.ans .eq { justify-self: start; font-weight: 500; } .ans small { grid-column: 1 / -1; color: var(--dim); font-size: .9375rem; } .ans .sol { margin: 0 0 12px; padding-inline-start: 14px; border-inline-start: 3px solid var(--b2); } .page h2 + p { margin-top: 4px; }
