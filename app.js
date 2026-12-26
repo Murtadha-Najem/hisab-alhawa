@@ -99,29 +99,51 @@ function drawQ(text, answer, approx) {
   q.dir = isAr(t) ? "rtl" : "ltr"; q.classList.toggle("long", len > 13);
   q.innerHTML = t && answer ? `${t} ${approx ? "≈" : "="} <bdi dir="ltr">${answer}</bdi>` : t || answer;
 }
-/* opts: bare يعرض الجواب وحده (بخطوات الدرس)، retry يبقى لحد ما يصح، skip زر ما أعرف، quiet بلا حكم */
+/* الإيقاف: يخفي المسألة ويوقف الوقت. يشتغل بالزر، أو لما تطلع من الصفحة، أو لما تترك المسألة 45 ثانية. */
+let hold = null;
+const IDLE = 45000;
+document.addEventListener("click", e => { if (hold && e.target.closest("[data-pause]")) hold(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && hold) hold(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && hold && !$(".bench.held")) hold(); });
+
+/* opts: bare يعرض الجواب وحده (بخطوات الدرس)، retry يبقى لحد ما يصح، skip زر ما أعرف، quiet بلا حكم،
+   goal الوقت المناسب، end نهاية الدقيقة {t}، back زر المسألة السابقة، from وقت محسوب من قبل (يكمل من أول ضغطة) */
 function weigh(scale, p, opts) {
   opts = opts || {};
-  const id = run; let val = "", first = null, t0 = performance.now(), off = 0, hid = 0, tick = null;
-  const now = () => performance.now() - t0 - off;
-  const vis = () => { if (document.hidden) hid = performance.now(); else if (hid) { off += performance.now() - hid; hid = 0; } };
-  document.addEventListener("visibilitychange", vis);
+  const id = run; let val = "", first = null, tick = null, finish, idle = false;
+  let spent = opts.from || 0, since = opts.from ? null : performance.now(), touched = performance.now();   // since = null يعني الوقت واقف
+  const now = () => spent + (since === null ? 0 : performance.now() - since);
+  const go = () => { if (since === null) since = performance.now(); touched = performance.now(); };
+  const stop = () => { spent = now(); since = null; };
   const show = () => { drawQ(opts.bare ? "" : p.text, `${p.before && !opts.bare ? p.before : ""}<output class="${val ? "" : "blank"}">${val || "؟"}</output>${p.after && !opts.bare ? p.after : ""}`, p.tol && !opts.bare); scale.load(p, val); };
   $("#story").innerHTML = [opts.say, p.story && !opts.bare ? p.story : ""].filter(Boolean).join("<br>");
   scale.hang(p); show();
   if (!opts.keep) $("#talk").innerHTML = "";
-  $("#pad").className = "pad"; $("#pad").innerHTML = PAD + (opts.skip ? `<button type="button" class="link wide" data-k="skip">${opts.skip}</button>` : "");
+  const foot = `${opts.back ? `<button type="button" class="link" data-k="back">رجوع للسابقة</button>` : ""}${opts.skip ? `<button type="button" class="link" data-k="skip">${opts.skip}</button>` : ""}`;
+  $("#pad").className = "pad"; $("#pad").innerHTML = PAD + (foot ? `<div class="foot">${foot}</div>` : "");
   const c = $("#clock"), aim = opts.goal, visible = !S.hide || opts.goal; c.className = "clock"; c.textContent = "";
+  document.body.classList.add("timing");
+  hold = why => {
+    const b = $(".bench"); if (!b || id !== run) return;
+    if (b.classList.contains("held")) { b.classList.remove("held"); $(".held-note").remove(); if (opts.end) opts.end.t += performance.now() - opts.end.p; return go(); }
+    if (why === "idle") idle = true;
+    stop(); if (opts.end) opts.end.p = performance.now(); b.classList.add("held");
+    b.insertAdjacentHTML("beforeend", `<div class="held-note"><p class="idea">متوقف</p><p>${idle ? "تركت المسألة فترة، فوقتها ما راح ينحسب." : "الوقت واقف، والمسألة مخفية لحد ما ترجع."}</p><button type="button" class="btn" data-pause>كمل</button></div>`);
+    $(".held-note button").focus({ preventScroll: true });
+  };
   tick = setInterval(() => {
     if (id !== run) return clearInterval(tick);
-    if (opts.until && performance.now() >= opts.until && keys) return finish({ timeout: true, ok: false, ms: now(), given: null });
+    if ($(".bench.held")) return;
+    if (opts.end && performance.now() >= opts.end.t) return finish({ timeout: true, ok: false, ms: now(), given: null });
+    if (since !== null && performance.now() - touched > IDLE) return hold("idle");
     if (visible) { c.textContent = aim ? `${sec(now())} / ${sec(aim)}` : sec(now()); c.classList.toggle("over", !!aim && now() > aim); }
   }, 100);
-  let finish;
   return new Promise(res => {
-    const end = finish = r => { keys = null; clearInterval(tick); document.removeEventListener("visibilitychange", vis); res(r); };
+    const end = finish = r => { keys = null; hold = null; clearInterval(tick); document.body.classList.remove("timing"); res(Object.assign(r, { idle })); };
     keys = k => {
-      if (id !== run) return;
+      if (id !== run || $(".bench.held")) return;
+      if (k === "back") return end({ back: true });
+      go();
       if (k === "skip") return end({ ok: false, skipped: true, ms: now(), given: null });
       if (k === "del") { val = val.slice(0, -1); scale.tilt(1, 1); return show(); }
       if (k !== "go") { if (val.length < 7) val = val === "0" ? k : val + k; scale.tilt(1, 1); return show(); }
@@ -129,13 +151,27 @@ function weigh(scale, p, opts) {
       const g = Number(val), ok = p.tol && !opts.bare ? near(g, p.ans, p.tol) : g === p.ans, ms = now();
       if (first === null) first = { ok, ms, given: g };
       if (opts.quiet) return end({ ok, ms, given: g });
+      if (!ok && !opts.retry) return end(first);
       scale.tilt(ok ? 0 : (p.ans - g) * (p.q || 1), total(p.r));
-      if (ok || !opts.retry) return end(first);
+      if (ok) return end(first);
       $("#talk").innerHTML = `<p class="bad">${g > p.ans ? "جوابك أثقل" : "جوابك أخف"}. جرب مرة ثانية.</p>`; val = "";
       setTimeout(() => { if (id === run && !val) show(); }, 700);
     };
     $("#pad").onclick = e => { const b = e.target.closest("[data-k]"); if (b && keys) keys(b.dataset.k); };
   });
+}
+
+/* أسئلة بلا حكم ورا بعض (التشخيص، ووقتك قبل الدرس)، وتكدر ترجع للي قبلها.
+   next(done) ترجع السؤال الجاي { p, opts } أو null. */
+async function series(scale, next) {
+  const id = run, done = []; let redo = null;
+  for (;;) {
+    const q = redo || next(done); if (!q) return done;
+    const r = await weigh(scale, q.p, Object.assign({}, q.opts, { quiet: true, back: done.length > 0, from: redo ? redo.r.ms : 0 }));
+    if (id !== run) return new Promise(() => {});
+    if (r.back) { redo = done.pop(); continue; }
+    redo = null; if (!r.idle) done.push({ p: q.p, opts: q.opts, r });
+  }
 }
 
 const listed = a => (a.length ? `<ol class="sol">${a.map(s => `<li><span>${s.say}</span><b dir="ltr">${s.ans}</b></li>`).join("")}</ol>` : "");
@@ -144,9 +180,18 @@ const solution = p => listed(tech(p.id).steps(p));
 // مسألة تدريب: محاولة وحدة. الصح ينقاس بالوقت المناسب وبمعدلك، والغلط يطلع سببه وحله.
 async function practise(scale, p, opts) {
   opts = opts || {};
-  const id = run, t = tech(p.id), old = pace(p.id), r = await weigh(scale, p, opts);
+  const id = run, t = tech(p.id), old = pace(p.id); let r = await weigh(scale, p, opts);
   if (id !== run) return new Promise(() => {});
   if (r.timeout) return r;
+  if (!r.ok && !r.skipped) {
+    $("#talk").innerHTML = `<p class="bad">ما توازن. كتبت ${r.given}.</p>`;
+    const typo = new Promise(x => { window.typo = () => x("typo"); });
+    const what = await Promise.race([waitNext("شوف الحل", `<button type="button" class="btn quiet" onclick="typo()">غلطة كتابة، أرجع</button>`), typo]);
+    if (id !== run) return new Promise(() => {});
+    if (what === "typo") { const again = await weigh(scale, p, Object.assign({}, opts, { from: r.ms, say: "الوقت يكمل من أول رقم تكتبه." })); if (id !== run) return new Promise(() => {}); if (again.timeout) return again; again.idle = again.idle || r.idle; r = again; }
+    scale.tilt(r.ok ? 0 : (p.ans - (r.given || 0)) * (p.q || 1), total(p.r));
+  } else if (r.ok) scale.tilt(0, 1);
+  if (r.idle) { $("#talk").innerHTML = `<p class="${r.ok ? "good" : "bad"}">${r.ok ? "توازن" : `الجواب ${p.ans}`}. ما انحسبت، لأنك تركتها فترة.</p>${r.ok ? "" : solution(p)}`; await waitNext("التالي"); return id === run ? r : new Promise(() => {}); }
   record(p.id, r.ok, r.ms); keep(p, r);
   const slow = r.ok && r.ms >= limit(t);
   if (r.ok) {
@@ -163,7 +208,7 @@ async function practise(scale, p, opts) {
 }
 const ltrText = s => `<bdi dir="ltr">${s}</bdi>`;
 
-const bar = (i, n, label) => `<div class="bar"><a href="#home" class="link">اطلع</a><span>${label}</span><i style="--w:${Math.round(100 * i / n)}%"></i></div>`;
+const bar = (i, n, label) => `<div class="bar"><a href="#home" class="link">اطلع</a><span>${label}</span><button type="button" class="link" data-pause>إيقاف</button><i style="--w:${Math.round(100 * i / n)}%"></i></div>`;
 const setBar = (i, n, label) => { const b = $(".bar"); if (b) b.outerHTML = bar(i, n, label); };
 
 /* ---------------- الدرس: وقتك قبل، الطريقة، وقتك بعد ---------------- */
@@ -173,11 +218,8 @@ async function lesson(t) {
   const scale = bench(bar(0, n, t.name)), at = (i, l) => setBar(i, n, `${t.name}: ${l}`);
 
   // 1. وقتك الحالي، قبل أي شرح
-  at(0, "وقتك هسه"); const cold = [];
-  for (let k = 0; k < 2; k++) {
-    const r = await weigh(scale, make(t, 1), { quiet: true, skip: "ما أعرف، علمني", say: k ? "وحدة ثانية بطريقتك." : "حلها بطريقتك الحالية، نقيس وقتك." }); await live();
-    cold.push(r); if (r.skipped) break;
-  }
+  at(0, "وقتك هسه");
+  const cold = (await series(scale, d => (d.length > 1 || d.some(x => x.r.skipped) ? null : { p: make(t, 1), opts: { skip: "ما أعرف، علمني", say: d.length ? "وحدة ثانية بطريقتك." : "حلها بطريقتك الحالية، نقيس وقتك." } }))).map(x => x.r); await live();
   const good = cold.filter(r => r.ok), before = good.length ? mean(good.map(r => r.ms)) : null;
   if (before && !T.base) { T.base = Math.round(before); save(); }
 
@@ -202,11 +244,11 @@ async function lesson(t) {
     for (let i = begin; i < ss.length; i++) {
       $("#talk").innerHTML = listed(done.slice(-1));
       const r = await weigh(scale, ss[i], { bare: true, say: headline(p) + ss[i].say, retry: true, keep: true }); await live();
-      (took[ss[i].say.replace(/<[^>]+>/g, "").replace(/\d+/g, "#")] ||= []).push({ ms: r.ms, say: ss[i].say });
+      if (!r.idle) (took[ss[i].say.replace(/<[^>]+>/g, "").replace(/\d+/g, "#")] ||= []).push({ ms: r.ms, say: ss[i].say });
       done.push(ss[i]); $("#talk").innerHTML = `<p class="good">توازن، بـ ${sec(r.ms)}</p>`; await new Promise(x => setTimeout(x, 550)); await live();
     }
   }
-  const all = Object.values(took).map(a => a[a.length - 1]), worst = all.sort((x, y) => y.ms - x.ms)[0];
+  const all = Object.values(took).map(a => a[a.length - 1]), worst = all.sort((x, y) => y.ms - x.ms)[0] || { say: steps[0].say, ms: 0 };
 
   // 4. وحدك
   let ok = 0, asked = 0;
@@ -224,7 +266,7 @@ async function lesson(t) {
   while (more) {
     const S6 = []; rounds++;
     for (let k = 0; k < 4; k++) { at(5, `سباق ${k + 1} من 4`); S6.push(await practise(scale, make(t, 1), { goal: aim, fast: true, say: k ? "" : before ? `وقتك قبل ${sec(before)}. هسه اسبقه.` : "هسه بالوقت المناسب." })); await live(); }
-    const g = S6.filter(r => r.ok); after = g.length > 1 ? median(g.map(r => r.ms)) : null; more = false;
+    const g = S6.filter(r => r.ok && !r.idle); after = g.length > 1 ? median(g.map(r => r.ms)) : null; more = false;
     if ((!after || after > aim) && rounds < 3) {
       $("#story").textContent = ""; drawQ(after ? `${sec(after)}` : "", "", 0); $("#clock").textContent = "";
       $("#talk").innerHTML = `<p class="idea">${after ? `معدلك ${sec(after)}، والهدف ${sec(aim)}.` : "أكو أغلاط بهاي الجولة."}</p><p>الطريقة الجديدة تطلع أبطأ بالبداية، والسرعة تجي بالتكرار.</p>`;
@@ -274,7 +316,7 @@ async function session(list, o) {
   for (let i = 0; i < list.length; i++) {
     setBar(i, list.length, `${o.label}، ${i + 1} من ${list.length}`);
     const t = list[i], was = pace(t.id), p = make(t, st(t.id).d), r = await practise(scale, p, { goal: o.level ? limit(t) : goal(t) });
-    if (id !== run) return; out.push({ p, r, was });
+    if (id !== run) return; if (r.idle) { i--; continue; } out.push({ p, r, was });
   }
   const ok = out.filter(x => x.r.ok), fast = ok.filter(x => x.r.ms < limit(tech(x.p.id))), miss = out.filter(x => !x.r.ok), nx = nextLesson(), cmp = ok.filter(x => x.was);
   const d = cmp.length ? Math.round(100 * (1 - cmp.reduce((s, x) => s + x.r.ms, 0) / cmp.reduce((s, x) => s + x.was, 0))) : null; let note = "";
@@ -296,10 +338,10 @@ async function sprint(t) {
   const id = ++run, L = t ? [t] : learned(), key = t ? t.id : "all", scale = bench(bar(0, 1, "دقيقة سرعة")), out = [];
   drawQ("60", "", 0); $("#story").textContent = t ? t.name : "كل اللي تعلمته، مخلوط"; $("#talk").innerHTML = `<p class="idea">حل أكثر عدد تكدر عليه بدقيقة. الغلط ما ينحسب.</p>${S.sprint[key] ? `<p>رقمك ${S.sprint[key]}</p>` : ""}`;
   await waitNext("ابدأ"); if (id !== run) return;
-  const start = performance.now(), until = start + MINUTE, clock = setInterval(() => { if (id !== run) return clearInterval(clock); const left = Math.max(0, until - performance.now()); setBar(MINUTE - left, MINUTE, `باقي ${Math.ceil(left / 1000)}، صح ${out.filter(x => x.ok).length}`); }, 250);
-  while (performance.now() < until) {
-    const p = make(pick(L), t ? st(t.id).d : 1), r = await weigh(scale, p, { until }); if (id !== run) return clearInterval(clock);
-    if (r.timeout) break; record(p.id, r.ok, r.ms); keep(p, r); out.push(entry(p, r));
+  const end = { t: performance.now() + MINUTE, p: 0 }, clock = setInterval(() => { if (id !== run) return clearInterval(clock); if ($(".bench.held")) return; const left = Math.max(0, end.t - performance.now()); setBar(MINUTE - left, MINUTE, `باقي ${Math.ceil(left / 1000)}، صح ${out.filter(x => x.ok).length}`); }, 250);
+  while (performance.now() < end.t) {
+    const p = make(pick(L), t ? st(t.id).d : 1), r = await weigh(scale, p, { end }); if (id !== run) return clearInterval(clock);
+    if (r.timeout) break; if (r.idle) continue; scale.tilt(r.ok ? 0 : (p.ans - r.given) * (p.q || 1), total(p.r)); record(p.id, r.ok, r.ms); keep(p, r); out.push(entry(p, r));
     $("#talk").innerHTML = r.ok ? `<p class="good">صح</p>` : `<p class="bad">${p.ans}</p>`; await new Promise(x => setTimeout(x, r.ok ? 180 : 900)); if (id !== run) return clearInterval(clock);
   }
   clearInterval(clock); const n = out.filter(x => x.ok).length, old = S.sprint[key] || 0; if (n > old) { S.sprint[key] = n; save(); }
@@ -312,18 +354,22 @@ async function sprint(t) {
 
 /* الأساسي: لب كل المستويات، ويوقف عند مستوى ما تعبر منه ولا وحدة. ومستوى واحد: كل طرقه. */
 async function placement(level) {
-  const list = TECHS.filter(t => (level ? t.level === level : t.core)), id = ++run, scale = bench(bar(0, list.length, "التشخيص")), items = [], known = [];
-  for (let i = 0; i < list.length; i++) {
-    const t = list[i]; let ok = true;
-    if (!level && i && t.level !== list[i - 1].level && !known.some(k => k.level === t.level - 1)) break;
-    const pair = [];
-    for (let k = 0; k < 2 && ok; k++) {
-      setBar(i + k / 2, list.length, "التشخيص");
-      const p = make(t, 2), r = await weigh(scale, p, { quiet: true, skip: "ما أعرف", goal: limit(t) }); if (id !== run) return;
-      items.push(Object.assign(entry(p, r), { max: limit(t) })); pair.push(r); ok = r.ok && r.ms < limit(t);
+  const list = TECHS.filter(t => (level ? t.level === level : t.core)), id = ++run, scale = bench(bar(0, list.length, "التشخيص"));
+  const hit = x => x.r.ok && x.r.ms < limit(tech(x.p.id)), pair = (d, t) => d.filter(x => x.p.id === t.id), pass = (d, t) => pair(d, t).filter(hit).length === 2;
+  const done = await series(scale, d => {
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i], a = pair(d, t);
+      if (!level && i && t.level !== list[i - 1].level && !list.some(k => k.level === t.level - 1 && pass(d, k))) return null;
+      if (a.length === 2 || (a.length === 1 && !hit(a[0]))) continue;
+      setBar(i + a.length / 2, list.length, "التشخيص"); return { p: make(t, 2), opts: { skip: "ما أعرف", goal: limit(t) } };
     }
-    const x = st(t.id), g = pair.filter(r => r.ok); if (g.length && !x.base) x.base = Math.round(mean(g.map(r => r.ms)));
-    if (ok) { known.push(t); if (!x.learned) Object.assign(x, { learned: true, d: 2, box: 1, due: plus(1) }); if (!x.days.includes(dayOf())) x.days.push(dayOf()); }
+    return null;
+  });
+  if (id !== run) return;
+  const items = done.map(x => Object.assign(entry(x.p, x.r), { max: limit(tech(x.p.id)) }));
+  for (const t of list.filter(t => pair(done, t).length)) {
+    const x = st(t.id), g = pair(done, t).filter(y => y.r.ok); if (g.length && !x.base) x.base = Math.round(mean(g.map(y => y.r.ms)));
+    if (pass(done, t)) { if (!x.learned) Object.assign(x, { learned: true, d: 2, box: 1, due: plus(1) }); if (!x.days.includes(dayOf())) x.days.push(dayOf()); }
     else if (x.learned) { x.box = 0; x.due = dayOf(); }
   }
   S.placed = true; S.places.unshift({ at: Date.now(), level: level || 0, items }); if (S.places.length > 12) S.places.length = 12;
@@ -396,7 +442,7 @@ function stats() {
 
 function route() {
   const h = location.hash.slice(1), m = h.match(/^(lesson|challenge|sprint|placement|result)-(\w+)$/);
-  keys = null; window.scrollTo(0, 0);
+  keys = null; hold = null; document.body.classList.remove("timing"); window.scrollTo(0, 0);
   document.body.dataset.page = m && m[1] === "result" ? "result" : m || ["today", "placement", "sprint"].includes(h) ? "work" : h || "home";
   document.querySelectorAll(".top nav a").forEach(a => a.toggleAttribute("aria-current", a.hash === `#${h || "home"}`));
   if (m && m[1] === "lesson" && tech(m[2]) && levelOpen(tech(m[2]).level)) return lesson(tech(m[2]));
