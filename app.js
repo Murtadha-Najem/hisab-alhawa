@@ -107,7 +107,7 @@ function waitNext(label, extra) {
 }
 
 const isAr = s => /[\u0621-\u064a]/.test(s);
-const plain = s => s.replace(/نصف (\d+)/, "$1 ÷ 2");
+const plain = s => s.replace(/نصف (\d+)/, "$1 ÷ 2").replace(/\^([\d.]+)/g, "<sup>$1</sup>");
 function drawQ(text, answer, approx) {
   const q = $("#q"), t = plain(text), len = t.replace(/<[^>]+>/g, "").length;
   q.dir = isAr(t) ? "rtl" : "ltr"; q.classList.toggle("long", len > 13);
@@ -129,7 +129,8 @@ function weigh(scale, p, opts) {
   const now = () => spent + (since === null ? 0 : performance.now() - since);
   const go = () => { if (since === null) since = performance.now(); touched = performance.now(); };
   const stop = () => { spent = now(); since = null; };
-  const show = () => { drawQ(opts.bare ? "" : p.text, `${p.before && !opts.bare ? p.before : ""}<output class="${val ? "" : "blank"}">${val || "؟"}</output>${p.after && !opts.bare ? p.after : ""}`, (p.tol || p.near) && !opts.bare); scale.load(p, val); };
+  let seen = p.flash && !opts.bare ? performance.now() + p.flash : 0;   // رقم يبين شوية ويختفي
+  const show = () => { drawQ(opts.bare ? "" : seen ? p.shown : p.text, `${p.before && !opts.bare ? p.before : ""}<output class="${val ? "" : "blank"}">${val || "؟"}</output>${p.after && !opts.bare ? p.after : ""}`, (p.tol || p.near) && !opts.bare); scale.load(p, val); };
   $("#story").innerHTML = [opts.say, p.story && !opts.bare ? p.story : ""].filter(Boolean).join("<br>");
   scale.hang(p); show();
   if (!opts.keep) $("#talk").innerHTML = "";
@@ -148,8 +149,9 @@ function weigh(scale, p, opts) {
   tick = setInterval(() => {
     if (id !== run) return clearInterval(tick);
     if ($(".bench.held")) return;
+    if (seen && performance.now() > seen) { seen = 0; show(); }
     if (opts.end && performance.now() >= opts.end.t) return finish({ timeout: true, ok: false, ms: now(), given: null });
-    if (since !== null && performance.now() - touched > IDLE) return hold("idle");
+    if (since !== null && performance.now() - touched > Math.max(IDLE, p.id ? lim(p) * 1.6 : 0)) return hold("idle");
     if (visible) { c.textContent = aim ? `${sec(now())} / ${sec(aim)}` : sec(now()); c.classList.toggle("over", !!aim && now() > aim); }
   }, 100);
   return new Promise(res => {
@@ -157,12 +159,12 @@ function weigh(scale, p, opts) {
     keys = k => {
       if (id !== run || $(".bench.held")) return;
       if (k === "back") return end({ back: true });
-      go();
+      go(); if (seen) seen = 1;
       if (k === "skip") return end({ ok: false, skipped: true, ms: now(), given: null });
       if (k === "del") { val = val.slice(0, -1); scale.tilt(1, 1); return show(); }
       if (k !== "go") { if (k === "." ? !val.includes(".") : val.length < 9) val = k === "." ? (val || "0") + "." : val === "0" ? k : val + k; scale.tilt(1, 1); return show(); }
       if (!val) return;
-      const g = Number(val), ok = opts.bare ? near(g, p.ans, .004) || Math.abs(g - p.ans) < 1e-6 : correct(p, g), ms = now();
+      const g = Number(val), ok = opts.bare ? Math.abs(g - p.ans) <= (Number.isInteger(p.ans) ? 1e-6 : Math.max(p.ans * .01, p.ans < .1 ? .0011 : .006)) : correct(p, g), ms = now();
       if (first === null) first = { ok, ms, given: g };
       if (opts.quiet) return end({ ok, ms, given: g });
       if (!ok && !opts.retry) return end(first);
@@ -297,7 +299,7 @@ async function lesson(t) {
     ${times([["قبل الدرس", before], ["هسه", after], ["الوقت المناسب", limit(t)]])}
     <table><thead><tr><th>الحالة</th><th>قبل</th><th>هسه</th><th>المناسب</th></tr></thead><tbody>${rows.map(r => `<tr><th>${r.name}</th><td>${by[r.k].before ? sec(by[r.k].before) : ""}</td><td class="${r.now ? (r.now < limit(t, r.k) ? "good" : "bad") : ""}">${r.now ? sec(r.now) : ""}</td><td>${sec(limit(t, r.k))}</td></tr>`).join("")}</tbody></table>
     <p>${worst ? `أبطأ خطوة عندك: ${worst.say}، ${sec(worst.ms)} ثانية. ` : ""}تصير متقنة لما تحلها صح وبوقتها بثلاث أيام مختلفة. ${marks(t.id)}</p>
-    <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">الدرس الجاي: ${nx.name}</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="btn quiet" href="#sprint-${t.id}">دقيقة سرعة</a><a class="link" href="#home">الرئيسية</a></div></div>`;
+    <div class="acts">${nx ? `<a class="btn" href="#lesson-${nx.id}">الدرس الجاي: ${nx.name}</a>` : `<a class="btn" href="#today">جلسة اليوم</a>`}<a class="btn quiet" href="#sprint-${t.id}">${spanName(t)}</a><a class="link" href="#home">الرئيسية</a></div></div>`;
 }
 const headline = p => `<strong dir="${isAr(p.text) ? "rtl" : "ltr"}">${p.story ? p.story : plain(p.text)}${p.after && !p.story ? ` = ؟${p.after}` : ""}</strong>`;
 // أعمدة الوقت: الأقصر أحسن.
@@ -322,7 +324,8 @@ function plan() {
   const weak = shuffle(L).sort((a, b) => score(a.id) - score(b.id)), q = [];
   for (const t of due.slice(0, 6)) q.push(t);
   let i = 0; while (q.length < 8 && L.length) { const t = i < 2 ? weak[i % weak.length] : pick(L); if (L.length < 2 || q[q.length - 1] !== t) q.push(t); i++; if (i > 60) break; }
-  return q;
+  const light = L.filter(t => t.slow <= 15000); let heavy = 0;
+  return q.map(t => (t.slow > 15000 && ++heavy > 2 && light.length ? pick(light) : t));
 }
 // الأضعف أول: غلط هواي، أو بعيد عن وقته المناسب.
 const score = id => { const l = st(id).log.slice(-8), p = pace(id); return (l.length ? l.reduce((s, x) => s + x[1], 0) / l.length : .5) - (p ? Math.max(0, p / limit(tech(id)) - .7) * .6 : .2); };
@@ -345,26 +348,53 @@ async function session(list, o) {
   const late = out.filter(x => x.r.ok && x.r.ms >= lim(x.p)), weak = (late.concat(miss)[0] || {}).p;
   main.innerHTML = `<div class="page"><h1>${fast.length} من ${list.length} بوقتها</h1><p class="lead">${ok.length} صح. ${note}</p>
     <ul class="ans">${out.map(x => answerRow({ v: 3, p: x.p, ok: x.r.ok, skipped: x.r.skipped, given: x.r.given, ms: x.r.ms }, lim(x.p))).join("")}</ul>
-    <div class="acts">${!o.level && nx && levelOpen(nx.level) ? `<a class="btn" href="#lesson-${nx.id}">درس جديد: ${nx.name}</a>` : ""}${weak ? `<a class="btn quiet" href="#sprint-${weak.id}">دقيقة سرعة: ${tech(weak.id).name}</a>` : ""}<a class="link" href="#home">الرئيسية</a></div>
+    <div class="acts">${!o.level && nx && levelOpen(nx.level) ? `<a class="btn" href="#lesson-${nx.id}">درس جديد: ${nx.name}</a>` : ""}${weak ? `<a class="btn quiet" href="#sprint-${weak.id}">${spanName(tech(weak.id))}: ${tech(weak.id).name}</a>` : ""}<a class="link" href="#home">الرئيسية</a></div>
     ${o.level ? "" : `<p class="small">باقي يوم من تاريخ: <a class="link" href="https://murtadha-najem.github.io/doomsday-trainer/">افتح مدرب حساب اليوم</a></p>`}</div>`;
 }
 
 /* دقيقة سرعة: شكد تحل صح بستين ثانية. */
-const MINUTE = 60000;
+const MINUTE = 60000, spanOf = t => (t && t.slow > 12000 ? 3 : 1), spanName = t => (spanOf(t) === 3 ? "3 دقايق سرعة" : "دقيقة سرعة");
 async function sprint(t) {
-  const id = ++run, L = t ? [t] : learned(), key = t ? t.id : "all", scale = bench(bar(0, 1, "دقيقة سرعة")), out = [];
-  drawQ("60", "", 0); $("#story").textContent = t ? t.name : "كل اللي تعلمته، مخلوط"; $("#talk").innerHTML = `<p class="idea">حل أكثر عدد تكدر عليه بدقيقة. الغلط ما ينحسب.</p>${S.sprint[key] ? `<p>رقمك ${S.sprint[key]}</p>` : ""}`;
+  const SPAN = MINUTE * spanOf(t);
+  const id = ++run, L = t ? [t] : learned(), key = t ? t.id : "all", scale = bench(bar(0, 1, spanName(t))), out = [];
+  drawQ(String(SPAN / 1000), "", 0); $("#story").textContent = t ? t.name : "كل اللي تعلمته، مخلوط"; $("#talk").innerHTML = `<p class="idea">حل أكثر عدد تكدر عليه بـ ${SPAN / 1000} ثانية. الغلط ما ينحسب.</p>${S.sprint[key] ? `<p>رقمك ${S.sprint[key]}</p>` : ""}`;
   await waitNext("ابدأ"); if (id !== run) return;
-  const end = { t: performance.now() + MINUTE, p: 0 }, clock = setInterval(() => { if (id !== run) return clearInterval(clock); if ($(".bench.held")) return; const left = Math.max(0, end.t - performance.now()); setBar(MINUTE - left, MINUTE, `باقي ${Math.ceil(left / 1000)}، صح ${out.filter(x => x.ok).length}`); }, 250);
+  const end = { t: performance.now() + SPAN, p: 0 }, clock = setInterval(() => { if (id !== run) return clearInterval(clock); if ($(".bench.held")) return; const left = Math.max(0, end.t - performance.now()); setBar(SPAN - left, SPAN, `باقي ${Math.ceil(left / 1000)}، صح ${out.filter(x => x.ok).length}`); }, 250);
   while (performance.now() < end.t) {
     const p = make(pick(L), t ? st(t.id).d : 1), r = await weigh(scale, p, { end }); if (id !== run) return clearInterval(clock);
     if (r.timeout) break; if (r.idle) continue; scale.tilt(r.ok ? 0 : (p.ans - r.given) * (p.q || 1), total(p.r)); record(p, r.ok, r.ms); keep(p, r); out.push(entry(p, r));
     $("#talk").innerHTML = r.ok ? `<p class="good">صح</p>` : `<p class="bad">${p.ans}</p>`; await new Promise(x => setTimeout(x, r.ok ? 180 : 900)); if (id !== run) return clearInterval(clock);
   }
   clearInterval(clock); const n = out.filter(x => x.ok).length, old = S.sprint[key] || 0; if (n > old) { S.sprint[key] = n; save(); }
-  main.innerHTML = `<div class="page"><h1>${n} صح بدقيقة</h1><p class="lead">${n > old ? (old ? `كسرت رقمك القديم ${old}.` : "هذا رقمك الأول. المرة الجاية اكسره.") : `رقمك ${old}.`}${n ? ` يعني ${sec(mean(out.filter(x => x.ok).map(x => x.ms)))} ثانية للمسألة.` : ""}</p>
+  main.innerHTML = `<div class="page"><h1>${n} صح ${spanOf(t) === 3 ? "بـ 3 دقايق" : "بدقيقة"}</h1><p class="lead">${n > old ? (old ? `كسرت رقمك القديم ${old}.` : "هذا رقمك الأول. المرة الجاية اكسره.") : `رقمك ${old}.`}${n ? ` يعني ${sec(mean(out.filter(x => x.ok).map(x => x.ms)))} ثانية للمسألة.` : ""}</p>
     <div class="acts"><button type="button" class="btn" id="again">مرة ثانية</button><a class="link" href="#home">الرئيسية</a></div>${out.length ? `<ul class="ans">${out.map(x => answerRow(x, lim(x.p))).join("")}</ul>` : ""}</div>`;
   $("#again").onclick = () => sprint(t);
+}
+
+/* ---------------- هكتوك ---------------- */
+
+async function hectoc() {
+  const id = ++run; keys = null; hold = null; S.hec = S.hec || { n: 0, best: 0 };
+  const scale = bench(`<div class="bar"><a href="#home" class="link">اطلع</a><span>هكتوك${S.hec.n ? `، حليت ${S.hec.n}` : ""}</span><span></span></div>`), { d, s } = Hectoc.make(), t0 = performance.now(); let e = "", over = false;
+  const used = () => e.replace(/\D/g, "").length, clock = setInterval(() => { if (id !== run || over) return clearInterval(clock); $("#clock").textContent = sec(performance.now() - t0); }, 200);
+  const draw = () => {
+    const v = Hectoc.value(e), ok = Number.isFinite(v); $("#q").dir = "ltr"; $("#q").className = "q long"; $("#q").innerHTML = `${e || "&nbsp;"}<span class="rest"> ${d.slice(used()).join(" ")}</span>`;
+    scale.load({ r: [100], l: [], q: 1 }, ok && e ? String(rd(v, 2)) : ""); scale.tilt(1, 1); $(".pad [data-h=n]").textContent = used() < 6 ? d[used()] : "";
+  };
+  const done = (won, ms) => {
+    over = true; if (won) { S.hec.n++; if (!S.hec.best || ms < S.hec.best) S.hec.best = Math.round(ms); save(); scale.tilt(0, 1); }
+    $("#talk").innerHTML = won ? `<p class="good">100 بالضبط، بـ ${sec(ms)} ثانية.</p>${s === e ? "" : `<p>حل ثاني: ${ltrText(s)}</p>`}` : `<p class="idea">${ltrText(`${s} = 100`)}</p>`;
+    $("#pad").onclick = null; $("#pad").className = "pad one"; $("#pad").innerHTML = `<button type="button" class="btn" id="next">أرقام جديدة</button>`; $("#next").onclick = hectoc;
+  };
+  $("#story").textContent = "وصل لـ 100 بالست أرقام بترتيبها."; $("#talk").innerHTML = "";
+  $("#pad").innerHTML = [["n", ""], ["+", "+"], ["−", "−"], ["del", "امسح"], ["(", "("], [")", ")"], ["×", "×"], ["go", "زِن"], ["^", "أس"], ["÷", "÷"], ["show", "الحل"]].map(([k, l]) => `<button type="button" data-k data-h="${k}" class="${k === "go" ? "go" : k === "n" ? "nextd" : ""}">${l}</button>`).join("");
+  $("#pad").onclick = ev => {
+    const b = ev.target.closest("[data-h]"), k = b && b.dataset.h; if (!k || over || id !== run) return; $("#talk").innerHTML = "";
+    if (k === "n") { if (used() < 6) e += d[used()]; } else if (k === "del") e = e.slice(0, -1); else if (k === "show") return done(false);
+    else if (k === "go") { const v = Hectoc.value(e), full = used() === 6; if (full && Math.abs(v - 100) < 1e-6) return done(true, performance.now() - t0); $("#talk").innerHTML = `<p class="bad">${!full ? `باقي ${6 - used()} أرقام ما استعملتها.` : Number.isFinite(v) ? `طلعت ${rd(v, 2)}، ${v > 100 ? "أثقل" : "أخف"} من 100.` : "الكتابة ناقصة: قوس أو عملية."}</p>`; if (Number.isFinite(v)) scale.tilt(100 - v, 100); return; }
+    else e += k; draw();
+  };
+  draw();
 }
 
 /* ---------------- التشخيص ---------------- */
@@ -433,8 +463,9 @@ function home() {
     <section class="levels">${LEVELS.map(l => { const open = levelOpen(l.n), U = TECHS.filter(t => t.level === l.n), n = U.filter(t => st(t.id).learned).length, row = t => `<li>${open ? `<a href="#lesson-${t.id}">` : "<span>"}<b>${t.name}</b><small dir="ltr">${pace(t.id) ? sec(pace(t.id)) : ""}</small>${marks(t.id)}${open ? "</a>" : "</span>"}</li>`;
       return `<details class="level ${open ? "" : "shut"}" data-n="${l.n}" ${l.n === cur ? "open" : ""}><summary><h2><span>${l.n}</span> ${l.name}</h2><em>${open ? `${n} من ${U.length}` : "مقفول"}</em></summary><p>${l.about}${open ? "" : ` يفتح لما تخلص أساسيات المستوى ${l.n - 1}، أو تعبرها بالتشخيص.`}</p>
       <ul>${U.filter(t => t.core).map(row).join("")}</ul>${U.some(t => !t.core) ? `<h3>إضافية</h3><ul>${U.filter(t => !t.core).map(row).join("")}</ul>` : ""}
-      <div class="acts"><a class="link" href="#placement-${l.n}">اختبر نفسك بهذا المستوى</a>${levelDone(l.n) ? `<a class="link" href="#challenge-${l.n}">التحدي: 10 مسائل بوقتها${S.best[l.n] ? `، أحسن معدل ${sec(S.best[l.n])}` : ""}</a>` : ""}</div></details>`; }).join("")}
-      <p class="small">الرقم يم كل طريقة هو معدل وقتك بيها. بعدها: الجذور والمكعبات، والأرقام الكبيرة، والقمة.</p></section>`;
+      ${l.n === 12 ? `<h3>ألعاب القمة</h3><ul><li><a href="#hectoc"><b>هكتوك: ست أرقام توصل لـ 100</b><small dir="ltr">${S.hec && S.hec.best ? sec(S.hec.best) : ""}</small><span></span></a></li><li><a href="https://murtadha-najem.github.io/doomsday-trainer/"><b>يوم أي تاريخ، بموقعه</b><small></small><span></span></a></li></ul>` : ""}
+      <div class="acts"><a class="link" href="#placement-${l.n}">اختبر نفسك بهذا المستوى</a>${levelDone(l.n) ? `<a class="link" href="#challenge-${l.n}">التحدي: ${l.n > 10 ? "5" : "10"} مسائل بوقتها${S.best[l.n] ? `، أحسن معدل ${sec(S.best[l.n])}` : ""}</a>` : ""}</div></details>`; }).join("")}
+      <p class="small">الرقم يم كل طريقة هو معدل وقتك بيها. المستويات من 10 وصاعد للمتعة أكثر من الاستعمال اليومي.</p></section>`;
   document.querySelectorAll(".level").forEach(d => d.addEventListener("toggle", () => { if (d.open && d.isConnected) { openLevel = +d.dataset.n; document.querySelectorAll(".level[open]").forEach(o => { if (o !== d) o.open = false; }); } }));
   const s = new Scale($("#hang")), t = tech("addr"), p = make(t, 1);
   s.load(p, p.ans); s.tilt(1, 1); requestAnimationFrame(() => requestAnimationFrame(() => s.tilt(0, 1)));
@@ -445,7 +476,7 @@ function stats() {
   const T = TECHS.filter(t => st(t.id).log.length), G = gain();
   main.innerHTML = `<div class="page wide"><h1>أداؤك</h1>${T.length ? `<p class="lead">${G ? (G.pct > 0 ? `أسرع بـ ${G.pct}% من أول ما بديت.` : "بعدك بنفس سرعة البداية تقريباً.") : "حل كم مسألة بعد حتى نقارن سرعتك."} تدربت ${count(S.days.length, "يوم واحد", "يومين", "أيام", "يوم")}.</p>
     <table><thead><tr><th>الطريقة</th><th>قبل</th><th>هسه</th><th>المناسب</th><th>صح</th><th>الإتقان</th></tr></thead><tbody>${T.map(t => { const l = st(t.id).log, b = base(t.id), p = pace(t.id);
-      return `<tr><th><a href="#sprint-${t.id}">${t.name}</a>${(w => (w && w.seen ? `<small>الأضعف: ${t.cases[w.k][0]}، ${sec(w.ms)} من ${sec(limit(t, w.k))}</small>` : ""))(weakCase(t))}</th><td>${b ? sec(b) : ""}</td><td class="${p && p < limit(t) ? "good" : p ? "bad" : ""}">${p ? sec(p) : ""}</td><td>${sec(limit(t))}</td><td>${Math.round(100 * right(t.id).length / l.length)}%</td><td>${marks(t.id)}</td></tr>`; }).join("")}</tbody></table><p class="small">الأوقات بالثواني. «هسه» وسيط آخر خمس أجوبة صح، محسوبة على أساس الحالة العادية حتى تتقارن. اضغط اسم الطريقة حتى تتدرب عليها دقيقة سرعة.</p>`
+      return `<tr><th><a href="#sprint-${t.id}">${t.name}</a>${(w => (w && w.seen ? `<small>الأضعف: ${t.cases[w.k][0]}، ${sec(w.ms)} من ${sec(limit(t, w.k))}</small>` : ""))(weakCase(t))}</th><td>${b ? sec(b) : ""}</td><td class="${p && p < limit(t) ? "good" : p ? "bad" : ""}">${p ? sec(p) : ""}</td><td>${sec(limit(t))}</td><td>${Math.round(100 * right(t.id).length / l.length)}%</td><td>${marks(t.id)}</td></tr>`; }).join("")}</tbody></table><p class="small">الأوقات بالثواني. «هسه» وسيط آخر خمس أجوبة صح، محسوبة على أساس الحالة العادية حتى تتقارن. اضغط اسم الطريقة حتى تتدرب عليها بجولة سرعة.</p>`
     : `<p class="lead">ماكو أجوبة تدريب بعد. أول درس يبدي يملي هاي الصفحة.</p>`}
     <h2>التشخيص</h2>${S.places.length ? `<ul class="plain">${S.places.map((P, i) => `<li><a class="link" href="#result-${i}">${placeName(P)}، ${when(P.at)}</a>: عبرت ${tested(P).filter(t => passed(P, t.id)).length} من ${tested(P).length}</li>`).join("")}</ul>` : S.placed ? `<p>كملت التشخيص قبل ما يصير الموقع يحفظ أجوبته، فتفاصيله ما موجودة. الطرق اللي عبرتها محفوظة: ${learned().map(t => t.name).join("، ") || "ولا وحدة"}.</p>` : `<p>ما سويته بعد.</p>`}
     <p><a class="link" href="#placement">${S.placed ? "أعد التشخيص" : "ابدأ التشخيص"}</a></p>
@@ -460,11 +491,12 @@ function stats() {
 function route() {
   const h = location.hash.slice(1), m = h.match(/^(lesson|challenge|sprint|placement|result)-(\w+)$/);
   keys = null; hold = null; document.body.classList.remove("timing"); window.scrollTo(0, 0);
-  document.body.dataset.page = m && m[1] === "result" ? "result" : m || ["today", "placement", "sprint"].includes(h) ? "work" : h || "home";
+  document.body.dataset.page = m && m[1] === "result" ? "result" : m || ["today", "placement", "sprint", "hectoc"].includes(h) ? "work" : h || "home";
   document.querySelectorAll(".top nav a").forEach(a => a.toggleAttribute("aria-current", a.hash === `#${h || "home"}`));
   if (m && m[1] === "lesson" && tech(m[2]) && levelOpen(tech(m[2]).level)) return lesson(tech(m[2]));
-  if (m && m[1] === "challenge" && LEVELS[m[2] - 1] && levelDone(+m[2])) { const a = learned().filter(t => t.level === +m[2]); return session(shuffle(Array.from({ length: 10 }, (_, i) => a[i % a.length])), { label: `تحدي ${LEVELS[m[2] - 1].name}`, level: +m[2] }); }
+  if (m && m[1] === "challenge" && LEVELS[m[2] - 1] && levelDone(+m[2])) { const a = learned().filter(t => t.level === +m[2]); return session(shuffle(Array.from({ length: +m[2] > 10 ? 5 : 10 }, (_, i) => a[i % a.length])), { label: `تحدي ${LEVELS[m[2] - 1].name}`, level: +m[2] }); }
   if (h === "today" && learned().length) return session(plan(), { label: "جلسة اليوم" });
+  if (h === "hectoc") return hectoc();
   if (h === "placement") return placement();
   if (h === "stats") return stats();
   if (m && m[1] === "result") return result(+m[2]);

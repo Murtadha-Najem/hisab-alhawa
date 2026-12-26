@@ -80,7 +80,11 @@ table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 1rem;
 /* الإيقاف والرجوع */
 .bench { position: relative; } .held .ask, .held .hang, .held .talk, .held .pad { visibility: hidden; } .held-note { position: absolute; inset: 30% 0 auto; text-align: center; display: grid; justify-items: center; gap: 10px; }
 .pad .foot { grid-column: 1 / -1; direction: rtl; display: flex; justify-content: center; gap: 28px; } .pad .foot button[data-k] { min-height: 40px; background: none; font-size: 1rem; font-weight: 400; } .pad.one .btn + .btn { margin-top: 2px; }
+.bench:has([data-k="go"]) .hang { width: min(100%, 318px, calc((100dvh - 430px) * 1.5)); }
 .bench:has(.sol):has([data-k="go"]) .hang { width: min(100%, 276px); }
 
 .page table { margin: 6px 0 12px; } tbody th small { display: block; color: var(--dim); font-size: .875rem; line-height: 1.5; }
 .bench:has(.story strong):has([data-k="go"]) .hang { width: min(100%, 270px); }
+
+/* هكتوك والأسس */
+.q sup { font-size: .6em; line-height: 1; } .rest { opacity: .4; letter-spacing: .12em; } .pad [data-h] { font-size: 1.375rem; } .pad [data-h="show"], .pad [data-h="del"], .pad [data-h="^"] { font-size: 1.0625rem; } .pad button.nextd[data-k] { background: var(--b1); color: var(--bi); font-weight: 600; } .pad button.nextd[data-k]:hover, .pad button.nextd[data-k]:active { background: var(--b1); }
